@@ -483,11 +483,48 @@ function readDetail(db: DatabaseSync, id: number, role: PortalRole): NewHireDeta
   return record;
 }
 
+// AB#search-sort, criterion 2: the sort keys the list accepts and the ORDER BY each one uses.
+const SORT_KEYS = ['name', 'startDate'] as const;
+type SortKey = (typeof SORT_KEYS)[number];
+
+const LIST_ORDER_BY: Record<SortKey, string> = {
+  name: 'n.last_name COLLATE NOCASE ASC, n.first_name COLLATE NOCASE ASC, n.id ASC',
+  startDate: 'n.start_date ASC, n.id ASC',
+};
+
+// AB#new-hire-draft, criterion 5: newest first when no sort is given.
+const DEFAULT_LIST_ORDER = 'n.created_at DESC, n.id DESC';
+
+type ListQuery = { search: string; sort: SortKey | null } | { errors: Record<string, string> };
+
+// AB#search-sort, criteria 1 to 3: an absent or empty parameter means no search, or the default order.
+// Any other sort value, or a repeated or non-text parameter, is rejected with 400.
+function readListQuery(query: Record<string, unknown>): ListQuery {
+  const q = query.q ?? '';
+  const sort = query.sort ?? '';
+  if (typeof q !== 'string') {
+    return { errors: { q: 'Enter the search as text.' } };
+  }
+  if (typeof sort !== 'string' || (sort !== '' && !(SORT_KEYS as readonly string[]).includes(sort))) {
+    return { errors: { sort: `Choose one of: ${SORT_KEYS.join(', ')}.` } };
+  }
+  return { search: q.trim(), sort: sort === '' ? null : (sort as SortKey) };
+}
+
 export function createNewHiresRouter(db: DatabaseSync): Router {
   const router = Router();
 
   // AB#new-hire-draft, criterion 5: newest first, with the fields the list shows.
-  router.get('/', (_req, res) => {
+  // AB#search-sort, criteria 1 to 3: optional ?q= and ?sort=. Without them the response is unchanged.
+  router.get('/', (req, res) => {
+    const query = readListQuery(req.query as Record<string, unknown>);
+    if ('errors' in query) {
+      res.status(400).json({ errors: query.errors });
+      return;
+    }
+
+    // The ORDER BY text comes only from the fixed LIST_ORDER_BY map, never from the request.
+    const orderBy = query.sort === null ? DEFAULT_LIST_ORDER : LIST_ORDER_BY[query.sort];
     // AB#requisition-link, criterion 7: the requisition number is shown, or null when not linked.
     const rows = db
       .prepare(
@@ -495,11 +532,21 @@ export function createNewHiresRouter(db: DatabaseSync): Router {
                 r.number AS requisition_number
          FROM new_hires n
          LEFT JOIN requisitions r ON r.id = n.requisition_id
-         ORDER BY n.created_at DESC, n.id DESC`,
+         ORDER BY ${orderBy}`,
       )
       .all();
+    // AB#search-sort, criterion 1: the name match is case-insensitive over first or last name.
+    const needle = query.search.toLowerCase();
+    const matching =
+      needle === ''
+        ? rows
+        : rows.filter(
+            (row) =>
+              String(row.first_name).toLowerCase().includes(needle) ||
+              String(row.last_name).toLowerCase().includes(needle),
+          );
     res.json(
-      rows.map((row) => ({
+      matching.map((row) => ({
         id: Number(row.id),
         fullName: `${String(row.first_name)} ${String(row.last_name)}`,
         jobTitle: String(row.job_title),

@@ -157,6 +157,29 @@ export async function fetchAuditEntries(role: Role, offerId: number): Promise<Au
   return data.items;
 }
 
+// AB#1234 (story: Candidate views the current offer version), criteria 1 to 4: returned by GET /api/candidate/offer.
+// isCurrent is false while HR is revising the offer; the latest version is then shown read-only.
+export interface CandidateOffer {
+  status: string;
+  canRespond: boolean;
+  isCurrent: boolean;
+  version: {
+    number: number;
+    releasedAt: string;
+  };
+  terms: {
+    firstName: string;
+    lastName: string;
+    jobTitle: string | null;
+    department: string | null;
+    joiningDate: string | null;
+    managerName: string | null;
+    annualAmount: number | null;
+    currency: string | null;
+  };
+  letterText: string;
+}
+
 // Notifications story, criterion 7: returned by GET /api/notifications (sys_admin). The body is never sent.
 export interface NotificationItem {
   id: number;

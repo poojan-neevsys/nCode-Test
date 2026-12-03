@@ -111,7 +111,8 @@ export function createApp({
 
   // AB#1234 (story: Candidate signs in securely from the invitation link), criteria 1 to 6: /invite/<token> and the
   // candidate's own /api/candidate routes. Registered before the JSON 404 fallback and the client files.
-  registerCandidateRoutes(app, db, { sessionHours: candidateSessionHours });
+  // AB#1234 (story: Candidate views the current offer version): the compensation key reads the candidate's offer versions.
+  registerCandidateRoutes(app, db, { sessionHours: candidateSessionHours }, compensationKey);
 
   // Unknown /api/ paths return a JSON 404 and never fall through to the client.
   app.use('/api', (_req, res) => {

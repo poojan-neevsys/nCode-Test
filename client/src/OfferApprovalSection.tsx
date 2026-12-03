@@ -1,5 +1,13 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { readJson, sendJson, type InvitationStatus, type Offer, type OfferErrorBody, type Role } from './api';
+import {
+  readJson,
+  sendJson,
+  type CandidateRequestRecord,
+  type InvitationStatus,
+  type Offer,
+  type OfferErrorBody,
+  type Role,
+} from './api';
 
 // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criteria 1 to 4 and 7 to 9:
 // the approval section on /offers/:id. Only the actions allowed for the current role and status are shown.
@@ -49,6 +57,42 @@ const RETRY_VERBS: Record<OfferAction, string> = {
   release: 'release',
 };
 
+// AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criteria 1 and 7.
+type DecisionKind = 'revise' | 'keep';
+const DECISION_NOTE_MAX_LENGTH = 1000;
+const DECISION_NOTE_ID = 'offer-decision-note';
+const DECISION_NOTE_ERROR_ID = 'offer-decision-note-error';
+// The offer statuses in which a candidate request is waiting for HR's decision.
+const PENDING_REQUEST_STATUSES: readonly string[] = ['corrections_requested', 'conditionally_accepted'];
+const DECISION_LABELS: Record<DecisionKind, string> = { revise: 'Revise offer', keep: 'Keep offer' };
+const DECISION_MESSAGES: Record<DecisionKind, string> = {
+  revise: 'Offer sent back to draft for revision. A message about the update has been queued for the candidate.',
+  keep: 'Offer kept as released. The HR note has been queued for the candidate, who can respond again.',
+};
+const REQUEST_TYPE_LABELS: Record<CandidateRequestRecord['type'], string> = {
+  corrections: 'Request corrections',
+  conditional: 'Accept with conditions',
+};
+
+function describeDecisionFailure(status: number, data: ActionBody | null): string {
+  if (status === 409 && data?.error === 'NOT_LATEST') {
+    return 'A newer request has come in since this one, so it can no longer be decided. Reload the page to see it.';
+  }
+  if (status === 409) {
+    return `This offer is ${data?.status ?? 'no longer waiting for a decision'}, so the decision cannot be saved. Reload the page.`;
+  }
+  if (status === 403) {
+    return 'You do not have permission to decide on this request.';
+  }
+  if (status === 404) {
+    return 'This request could not be found.';
+  }
+  if (status === 0) {
+    return 'The decision could not be saved because the connection failed. Try again.';
+  }
+  return 'The decision could not be saved because of a server error. Try again.';
+}
+
 function describeFailure(action: OfferAction, status: number, data: ActionBody | null): string {
   if (status === 400 && data?.error === 'INCOMPLETE') {
     const items = (data.missing ?? []).map((key) => MISSING_LABELS[key] ?? key);
@@ -83,6 +127,9 @@ export interface OfferApprovalSectionProps {
   // AB#1234 (story: Release an approved offer and send the candidate a secure invitation): null before release.
   currentVersion: number | null;
   invitationStatus: InvitationStatus | null;
+  // AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criterion 7: every candidate
+  // request, newest first, with its decision.
+  candidateRequests: CandidateRequestRecord[];
   onChanged: (offer: Offer) => void;
 }
 
@@ -96,6 +143,7 @@ export function OfferApprovalSection({
   hasUnsavedEdits,
   currentVersion,
   invitationStatus,
+  candidateRequests,
   onChanged,
 }: OfferApprovalSectionProps) {
   const [busy, setBusy] = useState(false);
@@ -115,6 +163,24 @@ export function OfferApprovalSection({
   // AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 2: hr_admin releases
   // an approved offer after confirming that the candidate will be emailed.
   const canRelease = role === 'hr_admin' && offerStatus === 'approved';
+  // AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criteria 1 and 2: the latest
+  // request is pending while the offer waits for HR and no decision has been recorded on it. Only hr_admin decides.
+  const latestRequest = candidateRequests[0] ?? null;
+  const pendingRequest =
+    latestRequest !== null &&
+    latestRequest.decision === null &&
+    offerStatus !== null &&
+    PENDING_REQUEST_STATUSES.includes(offerStatus)
+      ? latestRequest
+      : null;
+  const canDecide = role === 'hr_admin' && pendingRequest !== null;
+  const [decisionKind, setDecisionKind] = useState<DecisionKind>('revise');
+  const [decisionNote, setDecisionNote] = useState('');
+  const [decisionNoteError, setDecisionNoteError] = useState('');
+  const decisionDialogRef = useRef<HTMLDialogElement>(null);
+  const decisionNoteRef = useRef<HTMLTextAreaElement>(null);
+  const reviseButtonRef = useRef<HTMLButtonElement>(null);
+  const keepButtonRef = useRef<HTMLButtonElement>(null);
 
   async function send(action: OfferAction, text: string | null): Promise<ActionOutcome> {
     const body = text === null ? { action } : { action, comment: text };
@@ -230,6 +296,79 @@ export function OfferApprovalSection({
     );
   }
 
+  // AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criterion 7: the dialog opens
+  // with an empty, labelled note field and takes focus. Escape or Cancel closes it without deciding.
+  function openDecisionDialog(kind: DecisionKind) {
+    setDecisionKind(kind);
+    setDecisionNote('');
+    setDecisionNoteError('');
+    decisionDialogRef.current?.showModal();
+    decisionNoteRef.current?.focus();
+  }
+
+  function closeDecisionDialog() {
+    decisionDialogRef.current?.close();
+  }
+
+  // Focus returns to the button that opened the dialog.
+  function handleDecisionDialogClose() {
+    (decisionKind === 'revise' ? reviseButtonRef : keepButtonRef).current?.focus();
+  }
+
+  // AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criteria 1 and 5: the note is
+  // checked here and on the server. A success replaces the request list with the stored decision.
+  async function handleDecision(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || pendingRequest === null) {
+      return;
+    }
+    const text = decisionNote.trim();
+    if (text.length === 0) {
+      setDecisionNoteError('Enter a note for this decision.');
+      decisionNoteRef.current?.focus();
+      return;
+    }
+    if (Array.from(text).length > DECISION_NOTE_MAX_LENGTH) {
+      setDecisionNoteError(`The note must be at most ${DECISION_NOTE_MAX_LENGTH} characters.`);
+      decisionNoteRef.current?.focus();
+      return;
+    }
+    setDecisionNoteError('');
+    setBusy(true);
+    setMessage('');
+    setFormError('');
+    let outcome: ActionOutcome;
+    try {
+      const res = await sendJson(
+        `/api/offers/${offerId}/responses/${pendingRequest.id}/decision`,
+        role,
+        'POST',
+        { decision: decisionKind, note: text },
+      );
+      const data = await readJson<ActionBody>(res);
+      outcome =
+        res.ok && data && typeof data.id === 'number'
+          ? { ok: true, offer: data as Offer }
+          : { ok: false, status: res.status, data };
+    } catch {
+      outcome = { ok: false, status: 0, data: null };
+    }
+    setBusy(false);
+    if (outcome.ok) {
+      closeDecisionDialog();
+      setMessage(DECISION_MESSAGES[decisionKind]);
+      onChanged(outcome.offer);
+      return;
+    }
+    if (outcome.status === 400 && outcome.data?.errors?.note) {
+      setDecisionNoteError(outcome.data.errors.note);
+      decisionNoteRef.current?.focus();
+      return;
+    }
+    closeDecisionDialog();
+    setFormError(describeDecisionFailure(outcome.status, outcome.data));
+  }
+
   async function handleRequestChanges(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) {
@@ -291,6 +430,81 @@ export function OfferApprovalSection({
       )}
       <p role="status">{message}</p>
       {formError && <p role="alert">{formError}</p>}
+      {/* AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criterion 7: every request
+          with its decision, so earlier requests stay visible. The text is plain text, so React escapes it. */}
+      {candidateRequests.length > 0 && (
+        <section aria-labelledby="candidate-request-history-heading">
+          <h3 id="candidate-request-history-heading">Candidate requests</h3>
+          <ul>
+            {candidateRequests.map((request) => (
+              <li key={request.id}>
+                <p>
+                  {REQUEST_TYPE_LABELS[request.type]} for version {request.versionNumber}, sent{' '}
+                  {new Date(request.respondedAt).toLocaleString()}
+                </p>
+                <p style={{ whiteSpace: 'pre-wrap' }}>{request.text ?? ''}</p>
+                {request.decision ? (
+                  <>
+                    <p>
+                      HR decision: {DECISION_LABELS[request.decision.decision]}, recorded by HR admin on{' '}
+                      {new Date(request.decision.decidedAt).toLocaleString()}.
+                    </p>
+                    <p style={{ whiteSpace: 'pre-wrap' }}>Note: {request.decision.note}</p>
+                  </>
+                ) : (
+                  <p>No HR decision yet.</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {canDecide && (
+        <>
+          <p>
+            <button type="button" ref={reviseButtonRef} disabled={busy} onClick={() => openDecisionDialog('revise')}>
+              Revise offer
+            </button>{' '}
+            <button type="button" ref={keepButtonRef} disabled={busy} onClick={() => openDecisionDialog('keep')}>
+              Keep offer
+            </button>
+          </p>
+          <dialog ref={decisionDialogRef} aria-labelledby="offer-decision-heading" onClose={handleDecisionDialogClose}>
+            <form onSubmit={handleDecision} noValidate>
+              <h3 id="offer-decision-heading">{DECISION_LABELS[decisionKind]}</h3>
+              <div>
+                <label htmlFor={DECISION_NOTE_ID}>
+                  {decisionKind === 'keep'
+                    ? `Note for the candidate (required, up to ${DECISION_NOTE_MAX_LENGTH} characters)`
+                    : `Note for the record (required, up to ${DECISION_NOTE_MAX_LENGTH} characters)`}
+                </label>
+                <br />
+                <textarea
+                  id={DECISION_NOTE_ID}
+                  ref={decisionNoteRef}
+                  rows={5}
+                  cols={60}
+                  value={decisionNote}
+                  disabled={busy}
+                  aria-required={true}
+                  aria-invalid={decisionNoteError ? true : undefined}
+                  aria-describedby={decisionNoteError ? DECISION_NOTE_ERROR_ID : undefined}
+                  onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setDecisionNote(event.target.value)}
+                />
+                {decisionNoteError && <p id={DECISION_NOTE_ERROR_ID}>{decisionNoteError}</p>}
+              </div>
+              <p>
+                <button type="submit" disabled={busy}>
+                  Save decision
+                </button>{' '}
+                <button type="button" onClick={closeDecisionDialog} disabled={busy}>
+                  Cancel
+                </button>
+              </p>
+            </form>
+          </dialog>
+        </>
+      )}
       {canSubmit && (
         <p>
           <button

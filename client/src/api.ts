@@ -96,6 +96,9 @@ export interface Offer {
   candidateDecline?: CandidateDeclineSummary | null;
   // AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 7: null until the candidate asks.
   candidateRequest?: CandidateRequestSummary | null;
+  // AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criterion 7: every candidate
+  // request, newest first, with HR's decision on each. Returned by GET /api/offers/:id and by the decision route.
+  candidateRequests?: CandidateRequestRecord[];
   createdAt: string;
   updatedAt: string;
 }
@@ -213,6 +216,26 @@ export interface CandidateRequestSummary {
   versionNumber: number;
   text: string | null;
   respondedAt: string;
+}
+
+// AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criterion 7: HR's decision on a
+// candidate request, with the note, role and time it was recorded.
+export interface CandidateRequestDecision {
+  decision: 'revise' | 'keep';
+  note: string;
+  role: string;
+  decidedAt: string;
+}
+
+// AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criterion 7: one candidate request
+// with its decision, or null while it is waiting for HR.
+export interface CandidateRequestRecord {
+  id: number;
+  type: 'corrections' | 'conditional';
+  versionNumber: number;
+  text: string | null;
+  respondedAt: string;
+  decision: CandidateRequestDecision | null;
 }
 
 // Notifications story, criterion 7: returned by GET /api/notifications (sys_admin). The body is never sent.

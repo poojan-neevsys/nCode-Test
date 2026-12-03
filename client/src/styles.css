@@ -1,0 +1,491 @@
+/*
+ * AB#1234 (story: Apply the portal look and feel), design B "Teal top bar, compact".
+ * Visual only. Styles the existing elements, plus the classes btn-warn, banner-warn, status-badge, offer-form,
+ * site-header, candidate-main, title-row and field-wide.
+ */
+
+/* Base: font, text, page background. */
+html,
+body {
+  margin: 0;
+  background: #ffffff;
+}
+
+body {
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  color: #1c1917;
+}
+
+a {
+  color: #0f766e;
+}
+
+a:hover {
+  color: #115e59;
+}
+
+:focus-visible {
+  outline: 2px solid #0f766e;
+  outline-offset: 2px;
+}
+
+/* Top bar (compact, teal). */
+header.site-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 8px 24px;
+  background: #134e4a;
+  color: #ccfbf1;
+}
+
+header.site-header p {
+  margin: 0;
+}
+
+header.site-header strong {
+  color: #ffffff;
+}
+
+header.site-header :focus-visible {
+  outline-color: #5eead4;
+}
+
+.brand {
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+/* AB#1234, criterion 2: nav links stay in one row on wide windows; wrapping is enabled at 720px or less (see media query). */
+header nav ul {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+header nav a {
+  display: block;
+  padding: 6px 10px 3px;
+  border-bottom: 3px solid transparent;
+  color: #ccfbf1;
+  text-decoration: none;
+}
+
+header nav a:hover {
+  color: #ffffff;
+}
+
+header nav a[aria-current='page'] {
+  color: #ffffff;
+  border-bottom-color: #5eead4;
+  font-weight: 600;
+}
+
+.header-role {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-left: auto;
+}
+
+/* Page content. */
+main {
+  box-sizing: border-box;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+main.candidate-main {
+  max-width: 800px;
+}
+
+section + section {
+  margin-top: 20px;
+}
+
+h1 {
+  margin: 0 0 12px;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.title-row h1 {
+  margin: 0;
+}
+
+h2 {
+  margin: 20px 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 2px solid #0f766e;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+h3 {
+  margin: 16px 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+p {
+  margin: 0 0 10px;
+}
+
+blockquote {
+  margin: 0 0 12px;
+  padding: 0 12px;
+  border-left: 3px solid #d6d3d1;
+  color: #44403c;
+}
+
+pre {
+  box-sizing: border-box;
+  max-width: 100%;
+  margin: 0 0 12px;
+  padding: 12px;
+  overflow-x: auto;
+  border: 1px solid #e7e5e4;
+  border-radius: 4px;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+
+/* Labels, inputs, selects and textareas. */
+main label,
+header label {
+  font-weight: 600;
+}
+
+main label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+
+main label + br {
+  display: none;
+}
+
+input:not([type='checkbox']):not([type='radio']),
+select {
+  box-sizing: border-box;
+  height: 34px;
+  max-width: 100%;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 14px;
+  color: #1c1917;
+  background: #ffffff;
+  border: 1px solid #a8a29e;
+  border-radius: 4px;
+}
+
+textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 14px;
+  color: #1c1917;
+  background: #ffffff;
+  border: 1px solid #a8a29e;
+  border-radius: 4px;
+}
+
+input[type='checkbox'],
+input[type='radio'] {
+  margin: 0 4px 0 0;
+}
+
+input:disabled,
+select:disabled,
+textarea:disabled {
+  color: #57534e;
+  background: #f5f5f4;
+}
+
+/* Buttons: type="submit" is primary; the others are secondary; btn-warn marks Freeze, Revert and Decline. */
+button {
+  box-sizing: border-box;
+  height: 34px;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  color: #1c1917;
+  background: #ffffff;
+  border: 1px solid #a8a29e;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+button[type='submit'] {
+  color: #ffffff;
+  background: #0f766e;
+  border-color: #0f766e;
+}
+
+button[type='submit']:hover:not(:disabled) {
+  background: #115e59;
+  border-color: #115e59;
+}
+
+button.btn-warn {
+  color: #9a3412;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Tables. */
+table {
+  width: 100%;
+  margin: 0 0 12px;
+  border-collapse: collapse;
+}
+
+caption {
+  padding: 0 0 6px;
+  text-align: left;
+  font-weight: 600;
+  color: #57534e;
+}
+
+th,
+td {
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+  border: 1px solid #e7e5e4;
+}
+
+th {
+  background: #f5f5f4;
+  font-weight: 600;
+}
+
+/* Description lists (candidate offer terms). */
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 0 0 12px;
+}
+
+dt {
+  font-weight: 600;
+  color: #57534e;
+}
+
+dd {
+  margin: 0;
+}
+
+/* Listbox of the requisition search. */
+ul[role='listbox'] {
+  box-sizing: border-box;
+  max-width: 480px;
+  margin: 4px 0 12px;
+  padding: 4px 0;
+  list-style: none;
+  background: #ffffff;
+  border: 1px solid #a8a29e;
+  border-radius: 4px;
+}
+
+li[role='option'] {
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+li[role='option'][aria-selected='true'] {
+  color: #134e4a;
+  background: #f0fdfa;
+}
+
+/* Messages: role="alert" (error) and non-empty role="status" (info). Empty status elements take no space. */
+[role='alert'] {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  color: #991b1b;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 4px;
+}
+
+[role='status']:not(:empty) {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  color: #134e4a;
+  background: #f0fdfa;
+  border: 1px solid #99f6e4;
+  border-radius: 4px;
+}
+
+[role='status']:empty {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* Frozen and Reverted banners. Listed after the status rule so it wins at the same specificity. */
+[role='status'].banner-warn {
+  color: #78350f;
+  background: #fffbeb;
+  border-color: #fcd34d;
+}
+
+/* Status badge: a 12px pill. Colors follow the mapping in the story. */
+.status-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  border: 1px solid;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.status-draft {
+  color: #44403c;
+  background: #f5f5f4;
+  border-color: #d6d3d1;
+}
+
+.status-pending_approval {
+  color: #854d0e;
+  background: #fef9c3;
+  border-color: #fde047;
+}
+
+.status-changes_requested,
+.status-corrections_requested,
+.status-conditionally_accepted {
+  color: #9a3412;
+  background: #ffedd5;
+  border-color: #fdba74;
+}
+
+.status-approved {
+  color: #1e40af;
+  background: #dbeafe;
+  border-color: #93c5fd;
+}
+
+.status-released {
+  color: #115e59;
+  background: #ccfbf1;
+  border-color: #5eead4;
+}
+
+.status-accepted,
+.status-current {
+  color: #166534;
+  background: #dcfce7;
+  border-color: #86efac;
+}
+
+.status-declined {
+  color: #991b1b;
+  background: #fee2e2;
+  border-color: #fca5a5;
+}
+
+.status-superseded {
+  color: #44403c;
+  background: #e7e5e4;
+  border-color: #d6d3d1;
+}
+
+/* Dialogs: centered, white, 24px padding, backdrop, buttons in a row at the bottom. */
+dialog {
+  box-sizing: border-box;
+  width: calc(100% - 32px);
+  max-width: 480px;
+  padding: 24px;
+  color: #1c1917;
+  background: #ffffff;
+  border: none;
+  border-radius: 4px;
+}
+
+dialog::backdrop {
+  background: rgba(28, 25, 23, 0.5);
+}
+
+dialog h2,
+dialog h3 {
+  margin-top: 0;
+}
+
+dialog p:last-child {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0 0;
+}
+
+/* Offer form: two columns of fields; the buttons and the requisition picker span the full row. */
+.offer-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 20px;
+}
+
+.offer-form > p,
+.offer-form > .field-wide {
+  grid-column: 1 / -1;
+}
+
+/* AB#1234 (story: Apply the portal look and feel), criterion 8: at 720px or less, nav wraps, form grids become one
+   column, and tables scroll sideways inside their own box. */
+@media (max-width: 720px) {
+  header.site-header {
+    padding: 8px 16px;
+  }
+
+  header nav ul {
+    flex-wrap: wrap;
+  }
+
+  .header-role {
+    margin-left: 0;
+  }
+
+  main {
+    padding: 16px;
+  }
+
+  .offer-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+}

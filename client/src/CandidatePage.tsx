@@ -235,7 +235,7 @@ function DeclineOffer({ offer, onDeclined }: DeclineOfferProps) {
   return (
     <>
       <p>
-        <button type="button" ref={openButtonRef} onClick={openDialog}>
+        <button type="button" className="btn-warn" ref={openButtonRef} onClick={openDialog}>
           Decline offer
         </button>
       </p>

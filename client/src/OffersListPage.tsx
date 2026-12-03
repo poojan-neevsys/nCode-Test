@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { apiFetch, readJson, type Offer, type Role } from './api';
+import { StatusBadge } from './StatusBadge';
 
 // AB#1234, criterion 7: the /offers page lists each offer's candidate name, email, status and last update.
 type LoadState = 'loading' | 'ready' | 'error';
@@ -75,7 +76,9 @@ export function OffersListPage({ role, canCreate }: OffersListPageProps) {
                   </a>
                 </td>
                 <td>{offer.email}</td>
-                <td>{offer.status}</td>
+                <td>
+                  <StatusBadge status={offer.status} />
+                </td>
                 <td>{formatDateTime(offer.updatedAt)}</td>
               </tr>
             ))}

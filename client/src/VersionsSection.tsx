@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { apiFetch, readJson, type Role } from './api';
+import { StatusBadge } from './StatusBadge';
 
 // AB#1234 (story: Download each released offer version as a PDF), criteria 1 and 5: the Versions section of an offer.
 // Lists each released version and downloads its PDF. The role travels in a header, so the PDF is fetched with it and
@@ -17,11 +18,6 @@ export interface VersionsSectionProps {
   // The current version number; a change (a new release) reloads the list.
   currentVersion: number | null;
 }
-
-const STATUS_LABELS: Record<OfferVersionItem['status'], string> = {
-  current: 'Current',
-  superseded: 'Superseded',
-};
 
 type LoadState = 'loading' | 'ready' | 'error';
 
@@ -104,7 +100,9 @@ export function VersionsSection({ role, offerId, currentVersion }: VersionsSecti
             {versions.map((version) => (
               <tr key={version.number}>
                 <td>{version.number}</td>
-                <td>{STATUS_LABELS[version.status] ?? version.status}</td>
+                <td>
+                  <StatusBadge status={version.status} />
+                </td>
                 <td>{version.releasedAt.slice(0, 10)}</td>
                 <td>
                   <a

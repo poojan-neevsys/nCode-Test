@@ -136,24 +136,168 @@ function AcceptOffer({ offer, onAccepted }: AcceptOfferProps) {
   );
 }
 
+// AB#1234 (story: Candidate declines the offer with a reason), criterion 2: the reason is 1 to 1000 characters after trimming.
+const REASON_MAX_LENGTH = 1000;
+const REASON_ID = 'decline-offer-reason';
+const REASON_COUNTER_ID = 'decline-offer-reason-counter';
+const REASON_ERROR_ID = 'decline-offer-reason-error';
+
+// AB#1234 (story: Candidate declines the offer with a reason), criterion 3: messages for a refused decline.
+function declineFailureMessage(status: number, error: string | undefined): string {
+  if (status === 409 && error === 'STALE_VERSION') {
+    return 'This offer has changed since you opened it. Refresh the page to see the current version.';
+  }
+  if (status === 409) {
+    return 'This offer can no longer be declined.';
+  }
+  if (status === 400) {
+    return `Enter a reason of 1 to ${REASON_MAX_LENGTH} characters.`;
+  }
+  return 'Your decline could not be saved. Try again.';
+}
+
+interface DeclineOfferProps {
+  offer: CandidateOffer;
+  onDeclined: (offer: CandidateOffer) => void;
+}
+
+// AB#1234 (story: Candidate declines the offer with a reason), criteria 1 to 3: Decline opens a modal dialog with a labelled
+// reason field and a character counter. The reason is required; the server checks it again.
+function DeclineOffer({ offer, onDeclined }: DeclineOfferProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const openButtonRef = useRef<HTMLButtonElement>(null);
+  const reasonRef = useRef<HTMLTextAreaElement>(null);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const versionNumber = offer.version.number;
+  const reasonLength = Array.from(reason.trim()).length;
+
+  function openDialog() {
+    setReason('');
+    setError('');
+    dialogRef.current?.showModal();
+    reasonRef.current?.focus();
+  }
+
+  function closeDialog() {
+    dialogRef.current?.close();
+  }
+
+  function handleDialogClose() {
+    openButtonRef.current?.focus();
+  }
+
+  async function submitDecline() {
+    if (busy) {
+      return;
+    }
+    const text = reason.trim();
+    if (text.length === 0) {
+      setError('Enter a reason for declining.');
+      reasonRef.current?.focus();
+      return;
+    }
+    if (Array.from(text).length > REASON_MAX_LENGTH) {
+      setError(`Reason must be at most ${REASON_MAX_LENGTH} characters.`);
+      reasonRef.current?.focus();
+      return;
+    }
+    setBusy(true);
+    setError('');
+    let failure = 'Your decline could not be saved because the connection failed. Try again.';
+    try {
+      const res = await fetch('/api/candidate/offer/response', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'decline', versionNumber, text }),
+      });
+      const data = (await res.json().catch(() => null)) as (Partial<CandidateOffer> & { error?: string }) | null;
+      if (res.ok && data && data.terms && data.version && typeof data.letterText === 'string') {
+        setBusy(false);
+        closeDialog();
+        onDeclined(data as CandidateOffer);
+        return;
+      }
+      failure = declineFailureMessage(res.status, data?.error);
+    } catch {
+      // The connection failed; the message above is shown.
+    }
+    setBusy(false);
+    setError(failure);
+    reasonRef.current?.focus();
+  }
+
+  return (
+    <>
+      <p>
+        <button type="button" ref={openButtonRef} onClick={openDialog}>
+          Decline offer
+        </button>
+      </p>
+      <dialog ref={dialogRef} aria-labelledby="decline-offer-heading" onClose={handleDialogClose}>
+        <h2 id="decline-offer-heading">Decline offer</h2>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submitDecline();
+          }}
+          noValidate
+        >
+          <p>
+            <label htmlFor={REASON_ID}>Reason for declining (required)</label>
+            <br />
+            <textarea
+              id={REASON_ID}
+              ref={reasonRef}
+              rows={5}
+              cols={50}
+              value={reason}
+              disabled={busy}
+              aria-required="true"
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? `${REASON_COUNTER_ID} ${REASON_ERROR_ID}` : REASON_COUNTER_ID}
+              onChange={(event) => setReason(event.target.value)}
+            />
+          </p>
+          <p id={REASON_COUNTER_ID}>{`${reasonLength} of ${REASON_MAX_LENGTH} characters`}</p>
+          {error && <p id={REASON_ERROR_ID} role="alert">{error}</p>}
+          <p>
+            <button type="submit" disabled={busy}>
+              Confirm decline
+            </button>{' '}
+            <button type="button" onClick={closeDialog} disabled={busy}>
+              Cancel
+            </button>
+          </p>
+        </form>
+      </dialog>
+    </>
+  );
+}
+
 function OfferDetails({ offer, onAccepted }: { offer: CandidateOffer; onAccepted: (offer: CandidateOffer) => void }) {
   const { terms, version } = offer;
   const releasedDate = version.releasedAt.slice(0, 10);
   const statusRef = useRef<HTMLParagraphElement>(null);
   // AB#1234 (story: Candidate views the current offer version), criterion 5: one status message for the offer's state.
   // AB#1234 (story: Candidate accepts the current offer version), criterion 7: an accepted offer shows its acceptance date.
+  // AB#1234 (story: Candidate declines the offer with a reason), criterion 5: a declined offer shows its decline date.
   const acceptedDate = offer.acceptedAt === null ? null : offer.acceptedAt.slice(0, 10);
+  const declinedDate = offer.declinedAt === null ? null : offer.declinedAt.slice(0, 10);
   let statusMessage = '';
   if (acceptedDate !== null) {
     statusMessage = `You accepted this offer on ${acceptedDate}`;
+  } else if (declinedDate !== null) {
+    statusMessage = `You declined this offer on ${declinedDate}`;
   } else if (!offer.isCurrent) {
     statusMessage = REVISING_MESSAGE;
   } else if (!offer.canRespond) {
     statusMessage = CANNOT_RESPOND_MESSAGE;
   }
 
-  // The response buttons disappear after an acceptance, so focus moves to the status message.
-  function handleAccepted(updated: CandidateOffer) {
+  // The response buttons disappear after an acceptance or a decline, so focus moves to the status message.
+  function handleResponded(updated: CandidateOffer) {
     onAccepted(updated);
     window.setTimeout(() => statusRef.current?.focus(), 0);
   }
@@ -188,7 +332,8 @@ function OfferDetails({ offer, onAccepted }: { offer: CandidateOffer; onAccepted
       <p>
         <a href={`/api/candidate/offer/versions/${version.number}/pdf`}>Download this version as a PDF</a>
       </p>
-      {offer.canRespond && <AcceptOffer offer={offer} onAccepted={handleAccepted} />}
+      {offer.canRespond && <AcceptOffer offer={offer} onAccepted={handleResponded} />}
+      {offer.canRespond && <DeclineOffer offer={offer} onDeclined={handleResponded} />}
     </section>
   );
 }

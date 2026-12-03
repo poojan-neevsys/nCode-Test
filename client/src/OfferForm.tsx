@@ -3,6 +3,7 @@ import {
   apiFetch,
   readJson,
   sendJson,
+  type CandidateDeclineSummary,
   type CandidateResponseSummary,
   type Compensation,
   type InvitationStatus,
@@ -361,6 +362,8 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
   const [invitationStatus, setInvitationStatus] = useState<InvitationStatus | null>(null);
   // AB#1234 (story: Candidate accepts the current offer version), criterion 6: the candidate's acceptance, or null.
   const [candidateResponse, setCandidateResponse] = useState<CandidateResponseSummary | null>(null);
+  // AB#1234 (story: Candidate declines the offer with a reason), criterion 6: the candidate's decline, or null.
+  const [candidateDecline, setCandidateDecline] = useState<CandidateDeclineSummary | null>(null);
   const [loadState, setLoadState] = useState<LoadState>(isNew ? 'ready' : 'loading');
   const [requisition, setRequisition] = useState<RequisitionSummary | null>(null);
   // AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 6: from GET /api/offers/:id.
@@ -470,6 +473,7 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
         setCurrentVersion(offer.currentVersion ?? null);
         setInvitationStatus(offer.invitationStatus ?? null);
         setCandidateResponse(offer.candidateResponse ?? null);
+        setCandidateDecline(offer.candidateDecline ?? null);
         setSavedDraft(draftKey(toFormValues(offer), offer.requisition, stored));
         setLoadState('ready');
       })
@@ -630,6 +634,18 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
           The candidate accepted version {candidateResponse.versionNumber} on{' '}
           {new Date(candidateResponse.respondedAt).toLocaleString()}.
         </p>
+      )}
+      {/* AB#1234 (story: Candidate declines the offer with a reason), criterion 6: the decline with its reason, version and time. */}
+      {candidateDecline && (
+        <section aria-labelledby="candidate-decline-heading">
+          <h2 id="candidate-decline-heading">Candidate declined</h2>
+          <p>
+            The candidate declined version {candidateDecline.versionNumber} on{' '}
+            {new Date(candidateDecline.respondedAt).toLocaleString()}.
+          </p>
+          <p>Reason:</p>
+          <p style={{ whiteSpace: 'pre-wrap' }}>{candidateDecline.text ?? ''}</p>
+        </section>
       )}
       {!canEdit && <p>{readOnlyMessage}</p>}
 

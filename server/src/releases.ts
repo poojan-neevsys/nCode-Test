@@ -134,16 +134,26 @@ export interface OfferAcceptance {
   respondedAt: string;
 }
 
-export function readLatestAcceptance(db: DatabaseSync, offerId: number): OfferAcceptance | null {
+function readLatestResponse(db: DatabaseSync, offerId: number, type: 'accept' | 'decline'): OfferAcceptance | null {
   const row = db
     .prepare(
       `SELECT version_number, text, responded_at FROM offer_responses
-       WHERE offer_id = ? AND type = 'accept'
+       WHERE offer_id = ? AND type = ?
        ORDER BY id DESC
        LIMIT 1`,
     )
-    .get(offerId) as unknown as { version_number: number; text: string | null; responded_at: string } | undefined;
+    .get(offerId, type) as unknown as { version_number: number; text: string | null; responded_at: string } | undefined;
   return row ? { versionNumber: row.version_number, text: row.text, respondedAt: row.responded_at } : null;
+}
+
+export function readLatestAcceptance(db: DatabaseSync, offerId: number): OfferAcceptance | null {
+  return readLatestResponse(db, offerId, 'accept');
+}
+
+// AB#1234 (story: Candidate declines the offer with a reason), criterion 6: the candidate's latest decline with its reason,
+// version and time, or null.
+export function readLatestDecline(db: DatabaseSync, offerId: number): OfferAcceptance | null {
+  return readLatestResponse(db, offerId, 'decline');
 }
 
 // Criterion 8 (status page): the delivery status of the notification of the latest invitation, or null before release.

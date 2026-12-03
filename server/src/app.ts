@@ -3,6 +3,8 @@ import path from 'node:path';
 import express from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { checkDatabase } from './db';
+import { createOffersRouter } from './offers';
+import { PAGES_BY_ROLE, getRole } from './roles';
 
 export const CLIENT_DIST_DIR = path.resolve(__dirname, '..', '..', 'client', 'dist');
 
@@ -23,6 +25,14 @@ export function createApp({ db, clientDir = CLIENT_DIST_DIR }: AppOptions): expr
       res.status(503).json({ status: 'error', database: 'error' });
     }
   });
+
+  // AB#179, criterion 8: lists the client pages the caller's role may open.
+  app.get('/api/me', (req, res) => {
+    const role = getRole(req);
+    res.json({ role, pages: role ? PAGES_BY_ROLE[role] : [] });
+  });
+
+  app.use('/api', express.json(), createOffersRouter(db));
 
   // Unknown /api/ paths return a JSON 404 and never fall through to the client.
   app.use('/api', (_req, res) => {
@@ -53,6 +63,10 @@ export function createApp({ db, clientDir = CLIENT_DIST_DIR }: AppOptions): expr
 
   // AB#1234, criterion 5: unexpected errors return a generic body without a stack trace.
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (!res.headersSent && (err as { type?: string } | null)?.type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'INVALID_JSON' });
+      return;
+    }
     console.error('Unhandled error:', err);
     if (res.headersSent) {
       return;

@@ -10,6 +10,7 @@ import {
   type Role,
   type SavedOffer,
 } from './api';
+import { AuditLog } from './AuditLog';
 
 // AB#1234, criteria 2 to 8: the offer form for /offers/new (create) and /offers/:id (view and save a draft).
 type FieldName = 'firstName' | 'lastName' | 'email' | 'phone' | 'joiningDate' | 'managerId';
@@ -141,6 +142,8 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
   const [formError, setFormError] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
   const [saving, setSaving] = useState(false);
+  // AB#1234 audit log story, criterion 6: the Audit section reloads after each successful save.
+  const [auditVersion, setAuditVersion] = useState(0);
 
   // AB#1234, criterion 4: only hr_admin can save, and only while the offer is a draft.
   const canEdit = role === 'hr_admin' && (isNew || offerStatus === 'draft');
@@ -272,6 +275,7 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
         }
         setValues(toFormValues(saved));
         setOfferStatus(saved.status);
+        setAuditVersion((version) => version + 1);
         setStatusMessage('Draft saved.');
         return;
       }
@@ -417,6 +421,9 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
           </button>
         </p>
       </form>
+
+      {/* AB#1234 audit log story, criterion 6: hr_admin sees the audit entries of the offer on its page. */}
+      {offerId !== null && role === 'hr_admin' && <AuditLog key={auditVersion} role={role} offerId={offerId} />}
     </section>
   );
 }

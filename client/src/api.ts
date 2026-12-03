@@ -83,6 +83,35 @@ export interface OfferErrorBody {
   status?: string;
 }
 
+// AB#1234 audit log story, criteria 3 and 4: hr_admin sees values as well; sys_admin gets field names only.
+export type AuditValue = string | number | null;
+
+export interface AuditChange {
+  field: string;
+  oldValue?: AuditValue;
+  newValue?: AuditValue;
+}
+
+export interface AuditEntry {
+  id: number;
+  entityType: string;
+  entityId: number;
+  action: 'created' | 'updated';
+  actor: string;
+  occurredAt: string;
+  offerVersion: number | null;
+  changes: AuditChange[];
+}
+
+export async function fetchAuditEntries(role: Role, offerId: number): Promise<AuditEntry[]> {
+  const res = await apiFetch(`/api/audit?entityType=offer&entityId=${offerId}`, role);
+  if (!res.ok) {
+    throw new Error(`GET /api/audit failed with status ${res.status}`);
+  }
+  const data = (await res.json()) as { items: AuditEntry[] };
+  return data.items;
+}
+
 export function sendJson(path: string, role: Role, method: 'POST' | 'PUT', body: unknown): Promise<Response> {
   return fetch(path, {
     method,

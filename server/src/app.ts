@@ -6,6 +6,16 @@ import { checkDatabase } from './db';
 import { registerStaffRoute } from './auth';
 import { registerOfferRoutes } from './offers';
 import { pagesForRole, type Role } from './permissions';
+import { listAuditEntries } from './audit';
+
+// AB#1234 audit log story, criterion 4: a positive whole number, or null.
+function parsePositiveId(raw: unknown): number | null {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
+    return null;
+  }
+  const id = Number(raw);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
 
 export const CLIENT_DIST_DIR = path.resolve(__dirname, '..', '..', 'client', 'dist');
 
@@ -31,6 +41,40 @@ export function createApp({ db, clientDir = CLIENT_DIST_DIR }: AppOptions): expr
   registerStaffRoute(app, 'GET', '/api/me', (_req, res) => {
     const role = res.locals.role as Role;
     res.status(200).json({ role, pages: pagesForRole(role) });
+  });
+
+  // AB#1234 audit log story, criteria 3 and 4: newest first for one entity. sys_admin sees only changed field names.
+  registerStaffRoute(app, 'GET', '/api/audit', (req, res) => {
+    const entityType = typeof req.query.entityType === 'string' ? req.query.entityType.trim() : '';
+    const entityId = parsePositiveId(req.query.entityId);
+    if (entityType.length === 0 || entityId === null) {
+      const errors: Record<string, string> = {};
+      if (entityType.length === 0) {
+        errors.entityType = 'Entity type is required';
+      }
+      if (entityId === null) {
+        errors.entityId = 'Entity id is required and must be a positive whole number';
+      }
+      res.status(400).json({ error: 'VALIDATION', errors });
+      return;
+    }
+    const role = res.locals.role as Role;
+    const entries = listAuditEntries(db, entityType, entityId);
+    const items = entries.map((entry) =>
+      role === 'sys_admin'
+        ? {
+            id: entry.id,
+            entityType: entry.entityType,
+            entityId: entry.entityId,
+            action: entry.action,
+            actor: entry.actor,
+            occurredAt: entry.occurredAt,
+            offerVersion: entry.offerVersion,
+            changes: entry.changes.map((change) => ({ field: change.field })),
+          }
+        : entry,
+    );
+    res.status(200).json({ items });
   });
 
   // AB#1234, criteria 2 to 9: offers and managers. Unregistered /api paths still fall through to the JSON 404.

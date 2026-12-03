@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CandidateOffer } from './api';
 
 // AB#1234 (story: Candidate signs in securely from the invitation link), criteria 6 and 7: /candidate greets a signed-in
@@ -6,6 +6,8 @@ import type { CandidateOffer } from './api';
 // The page does not use the staff role header.
 // AB#1234 (story: Candidate views the current offer version), criteria 1 to 5: a signed-in candidate also sees the terms
 // and letter of the offer, with one status message for the offer's state.
+// AB#1234 (story: Candidate accepts the current offer version), criteria 6 and 7: Accept opens a confirmation dialog; after
+// success the page shows the acceptance date and no response buttons.
 type CandidateState =
   | { status: 'loading' }
   | { status: 'signed_in'; firstName: string }
@@ -17,22 +19,152 @@ type OfferState = { status: 'loading' } | { status: 'ready'; offer: CandidateOff
 const NOT_SET = 'Not set';
 const REVISING_MESSAGE = 'HR is revising your offer. You will get an email when it is ready.';
 const CANNOT_RESPOND_MESSAGE = 'This offer cannot be responded to right now';
+const CONFIRM_ID = 'accept-offer-confirm';
 
-function OfferDetails({ offer }: { offer: CandidateOffer }) {
+// AB#1234 (story: Candidate accepts the current offer version), criterion 4: messages for a refused acceptance.
+function acceptFailureMessage(status: number, error: string | undefined): string {
+  if (status === 409 && error === 'STALE_VERSION') {
+    return 'This offer has changed since you opened it. Refresh the page to see the current version.';
+  }
+  if (status === 409) {
+    return 'This offer can no longer be accepted.';
+  }
+  if (status === 400) {
+    return 'Tick the box to confirm that you accept this version.';
+  }
+  return 'Your acceptance could not be saved. Try again.';
+}
+
+interface AcceptOfferProps {
+  offer: CandidateOffer;
+  onAccepted: (offer: CandidateOffer) => void;
+}
+
+// AB#1234 (story: Candidate accepts the current offer version), criterion 6: the Accept button opens a modal dialog. Confirm
+// stays disabled until the checkbox is ticked. The native modal dialog keeps keyboard focus inside it and closes on Escape.
+function AcceptOffer({ offer, onAccepted }: AcceptOfferProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const openButtonRef = useRef<HTMLButtonElement>(null);
+  const checkboxRef = useRef<HTMLInputElement>(null);
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const versionNumber = offer.version.number;
+
+  function openDialog() {
+    setConfirmed(false);
+    setError('');
+    dialogRef.current?.showModal();
+    checkboxRef.current?.focus();
+  }
+
+  function closeDialog() {
+    dialogRef.current?.close();
+  }
+
+  function handleDialogClose() {
+    openButtonRef.current?.focus();
+  }
+
+  async function submitAcceptance() {
+    if (busy || !confirmed) {
+      return;
+    }
+    setBusy(true);
+    setError('');
+    let failure = 'Your acceptance could not be saved because the connection failed. Try again.';
+    try {
+      const res = await fetch('/api/candidate/offer/response', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'accept', versionNumber, confirmed: true }),
+      });
+      const data = (await res.json().catch(() => null)) as (Partial<CandidateOffer> & { error?: string }) | null;
+      if (res.ok && data && data.terms && data.version && typeof data.letterText === 'string') {
+        setBusy(false);
+        closeDialog();
+        onAccepted(data as CandidateOffer);
+        return;
+      }
+      failure = acceptFailureMessage(res.status, data?.error);
+    } catch {
+      // The connection failed; the message above is shown.
+    }
+    setBusy(false);
+    setError(failure);
+  }
+
+  return (
+    <>
+      <p>
+        <button type="button" ref={openButtonRef} onClick={openDialog}>
+          Accept offer
+        </button>
+      </p>
+      <dialog ref={dialogRef} aria-labelledby="accept-offer-heading" onClose={handleDialogClose}>
+        <h2 id="accept-offer-heading">Accept offer</h2>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submitAcceptance();
+          }}
+          noValidate
+        >
+          <div>
+            <input
+              id={CONFIRM_ID}
+              ref={checkboxRef}
+              type="checkbox"
+              checked={confirmed}
+              disabled={busy}
+              onChange={(event) => setConfirmed(event.target.checked)}
+            />{' '}
+            <label htmlFor={CONFIRM_ID}>I accept the offer as described in version {versionNumber}</label>
+          </div>
+          {error && <p role="alert">{error}</p>}
+          <p>
+            <button type="submit" disabled={!confirmed || busy}>
+              Confirm
+            </button>{' '}
+            <button type="button" onClick={closeDialog} disabled={busy}>
+              Cancel
+            </button>
+          </p>
+        </form>
+      </dialog>
+    </>
+  );
+}
+
+function OfferDetails({ offer, onAccepted }: { offer: CandidateOffer; onAccepted: (offer: CandidateOffer) => void }) {
   const { terms, version } = offer;
   const releasedDate = version.releasedAt.slice(0, 10);
+  const statusRef = useRef<HTMLParagraphElement>(null);
   // AB#1234 (story: Candidate views the current offer version), criterion 5: one status message for the offer's state.
-  let statusMessage: string | null = null;
-  if (!offer.isCurrent) {
+  // AB#1234 (story: Candidate accepts the current offer version), criterion 7: an accepted offer shows its acceptance date.
+  const acceptedDate = offer.acceptedAt === null ? null : offer.acceptedAt.slice(0, 10);
+  let statusMessage = '';
+  if (acceptedDate !== null) {
+    statusMessage = `You accepted this offer on ${acceptedDate}`;
+  } else if (!offer.isCurrent) {
     statusMessage = REVISING_MESSAGE;
   } else if (!offer.canRespond) {
     statusMessage = CANNOT_RESPOND_MESSAGE;
   }
+
+  // The response buttons disappear after an acceptance, so focus moves to the status message.
+  function handleAccepted(updated: CandidateOffer) {
+    onAccepted(updated);
+    window.setTimeout(() => statusRef.current?.focus(), 0);
+  }
+
   return (
     <section aria-labelledby="offer-heading">
       <h2 id="offer-heading">Your offer</h2>
       <p>{`Version ${version.number}, released ${releasedDate}`}</p>
-      {statusMessage !== null && <p role="status">{statusMessage}</p>}
+      <p role="status" ref={statusRef} tabIndex={-1}>
+        {statusMessage}
+      </p>
       <dl>
         <dt>First name</dt>
         <dd>{terms.firstName}</dd>
@@ -56,6 +188,7 @@ function OfferDetails({ offer }: { offer: CandidateOffer }) {
       <p>
         <a href={`/api/candidate/offer/versions/${version.number}/pdf`}>Download this version as a PDF</a>
       </p>
+      {offer.canRespond && <AcceptOffer offer={offer} onAccepted={handleAccepted} />}
     </section>
   );
 }
@@ -162,7 +295,12 @@ export function CandidatePage() {
             </button>
           </p>
           {offerState.status === 'loading' && <p role="status">Loading your offer…</p>}
-          {offerState.status === 'ready' && <OfferDetails offer={offerState.offer} />}
+          {offerState.status === 'ready' && (
+            <OfferDetails
+              offer={offerState.offer}
+              onAccepted={(offer) => setOfferState({ status: 'ready', offer })}
+            />
+          )}
           {offerState.status === 'error' && (
             <p role="alert">Your offer could not be loaded. Refresh the page to try again.</p>
           )}

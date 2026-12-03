@@ -90,6 +90,8 @@ export interface Offer {
   // of the current version (null before release) and the delivery status of the latest invitation (null before release).
   currentVersion?: number | null;
   invitationStatus?: InvitationStatus | null;
+  // AB#1234 (story: Candidate accepts the current offer version), criterion 6: null until the candidate accepts.
+  candidateResponse?: CandidateResponseSummary | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -178,6 +180,16 @@ export interface CandidateOffer {
     currency: string | null;
   };
   letterText: string;
+  // AB#1234 (story: Candidate accepts the current offer version), criterion 7: null until the candidate accepts.
+  acceptedAt: string | null;
+}
+
+// AB#1234 (story: Candidate accepts the current offer version), criterion 6: the candidate's latest accept response,
+// shown on /offers/:id. Null when the candidate has not accepted.
+export interface CandidateResponseSummary {
+  versionNumber: number;
+  text: string | null;
+  respondedAt: string;
 }
 
 // Notifications story, criterion 7: returned by GET /api/notifications (sys_admin). The body is never sent.

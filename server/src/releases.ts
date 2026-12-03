@@ -127,6 +127,25 @@ export function readOfferVersion(
   return row ? toVersionResponse(row, key) : null;
 }
 
+// AB#1234 (story: Candidate accepts the current offer version), criterion 5: the candidate's latest accept response, or null.
+export interface OfferAcceptance {
+  versionNumber: number;
+  text: string | null;
+  respondedAt: string;
+}
+
+export function readLatestAcceptance(db: DatabaseSync, offerId: number): OfferAcceptance | null {
+  const row = db
+    .prepare(
+      `SELECT version_number, text, responded_at FROM offer_responses
+       WHERE offer_id = ? AND type = 'accept'
+       ORDER BY id DESC
+       LIMIT 1`,
+    )
+    .get(offerId) as unknown as { version_number: number; text: string | null; responded_at: string } | undefined;
+  return row ? { versionNumber: row.version_number, text: row.text, respondedAt: row.responded_at } : null;
+}
+
 // Criterion 8 (status page): the delivery status of the notification of the latest invitation, or null before release.
 export function readInvitationStatus(db: DatabaseSync, offerId: number): NotificationStatus | null {
   const row = db

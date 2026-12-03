@@ -14,11 +14,21 @@ export const ROLE_HEADER = 'X-Portal-Role';
 // Keys are "METHOD /api/path". A registered staff route with no entry here is denied to every role.
 export const ROUTE_PERMISSIONS: Readonly<Record<string, readonly Role[]>> = {
   'GET /api/me': ROLES,
+  // AB#1234, criterion 6 (offers): only hr_admin writes offers; hr_admin and approver read them.
+  'GET /api/offers': ['hr_admin', 'approver'],
+  'GET /api/offers/:id': ['hr_admin', 'approver'],
+  'POST /api/offers': ['hr_admin'],
+  'PUT /api/offers/:id': ['hr_admin'],
+  'GET /api/managers': ['hr_admin', 'approver'],
 };
 
 // Pages a role may open. "/" is always visible to every valid role.
+// Pages with ":id" are dynamic segments; the client matches them against the real path.
 export const PAGE_PERMISSIONS: ReadonlyArray<{ path: string; roles: readonly Role[] }> = [
   { path: '/', roles: ROLES },
+  { path: '/offers', roles: ['hr_admin', 'approver'] },
+  { path: '/offers/new', roles: ['hr_admin'] },
+  { path: '/offers/:id', roles: ['hr_admin', 'approver'] },
 ];
 
 export function isRole(value: unknown): value is Role {

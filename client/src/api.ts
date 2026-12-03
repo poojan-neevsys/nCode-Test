@@ -47,3 +47,54 @@ export async function fetchMe(role: Role): Promise<Me> {
   }
   return (await res.json()) as Me;
 }
+
+// AB#1234, criteria 2 to 7: offer and manager shapes returned by the server.
+export interface Manager {
+  id: number;
+  name: string;
+  email: string;
+}
+
+export interface Offer {
+  id: number;
+  status: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string | null;
+  joiningDate: string | null;
+  managerId: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OfferWarning {
+  code: 'DUPLICATE_EMAIL';
+  offerId: number;
+}
+
+export interface SavedOffer extends Offer {
+  warnings: OfferWarning[];
+}
+
+export interface OfferErrorBody {
+  error?: string;
+  errors?: Record<string, string>;
+  status?: string;
+}
+
+export function sendJson(path: string, role: Role, method: 'POST' | 'PUT', body: unknown): Promise<Response> {
+  return fetch(path, {
+    method,
+    headers: { 'X-Portal-Role': role, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+export async function readJson<T>(res: Response): Promise<T | null> {
+  try {
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}

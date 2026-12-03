@@ -1,5 +1,28 @@
-import type express from 'express';
+import express from 'express';
 import { ROLE_HEADER, canUseRoute, isRole, type Role } from './permissions';
+
+export type StaffMethod = 'GET' | 'POST' | 'PUT';
+
+// AB#1234, criteria 1 to 3: every staff route is registered through this helper, so the role check and
+// the permission map key ("METHOD /api/path") are always applied. JSON bodies are parsed only after the
+// role check, so a request from a role that may not use the route is refused first.
+export function registerStaffRoute(
+  app: express.Express,
+  method: StaffMethod,
+  routePath: string,
+  ...handlers: express.RequestHandler[]
+): void {
+  const guard = requireStaffRole(`${method} ${routePath}`);
+  if (method === 'GET') {
+    app.get(routePath, guard, ...handlers);
+    return;
+  }
+  if (method === 'POST') {
+    app.post(routePath, guard, express.json(), ...handlers);
+    return;
+  }
+  app.put(routePath, guard, express.json(), ...handlers);
+}
 
 // AB#1234, criteria 1 and 2: each registered staff route checks the development role header.
 // Missing or unknown role -> 401 UNAUTHENTICATED. Role not allowed on this route -> 403 FORBIDDEN.

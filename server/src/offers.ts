@@ -20,9 +20,11 @@ import {
   INVITATION_SUBJECT,
   listOfferVersions,
   readInvitationStatus,
+  readOfferVersion,
   type InvitationSettings,
 } from './releases';
 import { formatAmount, formatJoiningDate, renderTemplate, type PlaceholderValues } from './templates';
+import { renderOfferVersionPdf } from './version-pdf';
 
 // AB#1234 (story: HR Admin creates and saves a draft offer).
 
@@ -1060,5 +1062,32 @@ export function registerOfferRoutes(
       return;
     }
     res.status(200).json({ items: listOfferVersions(db, row.id, compensationKey) });
+  });
+
+  // AB#1234 (story: Download each released offer version as a PDF), criteria 1 and 4: hr_admin and approver download one
+  // version. The PDF is built from that version's stored snapshot. An unknown offer, or a version number that does not
+  // belong to the offer, is 404; sys_admin is refused by the route map (403) before this runs.
+  registerStaffRoute(app, 'GET', '/api/offers/:id/versions/:n/pdf', async (req, res) => {
+    const id = parseOfferId(req.params.id);
+    const versionNumber = parseOfferId(req.params.n);
+    const row = id === null ? undefined : findOffer(db, id);
+    const version = row && versionNumber !== null ? readOfferVersion(db, row.id, versionNumber, compensationKey) : null;
+    if (!row || versionNumber === null || !version) {
+      res.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    try {
+      const pdf = await renderOfferVersionPdf(version);
+      res
+        .status(200)
+        .set({
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `attachment; filename="offer-${row.id}-v${versionNumber}.pdf"`,
+        })
+        .send(pdf);
+    } catch (err) {
+      console.error('Offer version PDF failed:', err);
+      res.status(500).json({ error: 'INTERNAL' });
+    }
   });
 }

@@ -1,4 +1,5 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { AuditList } from './AuditList';
 import {
   apiFetch,
   readJson,
@@ -141,6 +142,8 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
   const [formError, setFormError] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
   const [saving, setSaving] = useState(false);
+  // AB#1234 (audit log), criterion 7: the Audit section reloads after each successful save.
+  const [auditRefresh, setAuditRefresh] = useState(0);
 
   // AB#1234, criterion 4: only hr_admin can save, and only while the offer is a draft.
   const canEdit = role === 'hr_admin' && (isNew || offerStatus === 'draft');
@@ -272,6 +275,7 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
         }
         setValues(toFormValues(saved));
         setOfferStatus(saved.status);
+        setAuditRefresh((count) => count + 1);
         setStatusMessage('Draft saved.');
         return;
       }
@@ -417,6 +421,11 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
           </button>
         </p>
       </form>
+
+      {/* AB#1234 (audit log), criterion 7: hr_admin sees the offer's audit entries; the API allows no other role. */}
+      {offerId !== null && role === 'hr_admin' && (
+        <AuditList role={role} offerId={offerId} refreshKey={auditRefresh} />
+      )}
     </section>
   );
 }

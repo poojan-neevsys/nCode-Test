@@ -20,6 +20,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, readonly Role[]>> = {
   'POST /api/offers': ['hr_admin'],
   'PUT /api/offers/:id': ['hr_admin'],
   'GET /api/managers': ['hr_admin', 'approver'],
+  // AB#1234 (audit log), criterion 3: hr_admin and sys_admin read an offer's audit entries; approver gets 403.
+  'GET /api/audit': ['hr_admin', 'sys_admin'],
 };
 
 // Pages a role may open. "/" is always visible to every valid role.
@@ -29,6 +31,8 @@ export const PAGE_PERMISSIONS: ReadonlyArray<{ path: string; roles: readonly Rol
   { path: '/offers', roles: ['hr_admin', 'approver'] },
   { path: '/offers/new', roles: ['hr_admin'] },
   { path: '/offers/:id', roles: ['hr_admin', 'approver'] },
+  // AB#1234 (audit log), criterion 7: sys_admin looks up an offer's audit entries here.
+  { path: '/audit', roles: ['sys_admin'] },
 ];
 
 export function isRole(value: unknown): value is Role {

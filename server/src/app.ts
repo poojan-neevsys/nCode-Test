@@ -4,10 +4,27 @@ import express from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { checkDatabase } from './db';
 import { registerStaffRoute } from './auth';
+import { listAuditEntries, type AuditEntry } from './audit';
 import { registerOfferRoutes } from './offers';
 import { pagesForRole, type Role } from './permissions';
 
 export const CLIENT_DIST_DIR = path.resolve(__dirname, '..', '..', 'client', 'dist');
+
+// AB#1234 (audit log), criteria 3 and 5: hr_admin sees the old and new values of each change;
+// sys_admin sees only the names of the changed fields.
+function auditResponse(entry: AuditEntry, role: Role) {
+  const base = {
+    id: entry.id,
+    entityType: entry.entityType,
+    entityId: entry.entityId,
+    action: entry.action,
+    actor: entry.actor,
+    occurredAt: entry.occurredAt,
+    offerVersion: entry.offerVersion,
+    changedFields: entry.changes.map((change) => change.field),
+  };
+  return role === 'sys_admin' ? base : { ...base, changes: entry.changes };
+}
 
 export interface AppOptions {
   db: DatabaseSync;
@@ -31,6 +48,31 @@ export function createApp({ db, clientDir = CLIENT_DIST_DIR }: AppOptions): expr
   registerStaffRoute(app, 'GET', '/api/me', (_req, res) => {
     const role = res.locals.role as Role;
     res.status(200).json({ role, pages: pagesForRole(role) });
+  });
+
+  // AB#1234 (audit log), criteria 3 to 5: entries for one entity, newest first. Only the read function is used here;
+  // no route updates or deletes audit entries. Role is checked before the query parameters are validated.
+  registerStaffRoute(app, 'GET', '/api/audit', (req, res) => {
+    const entityType = typeof req.query.entityType === 'string' ? req.query.entityType.trim() : '';
+    const entityIdText = typeof req.query.entityId === 'string' ? req.query.entityId.trim() : '';
+    const errors: Record<string, string> = {};
+    if (entityType.length === 0) {
+      errors.entityType = 'Entity type is required';
+    } else if (!/^[a-z_]{1,50}$/.test(entityType)) {
+      errors.entityType = 'Entity type must use lowercase letters and underscores';
+    }
+    if (entityIdText.length === 0) {
+      errors.entityId = 'Entity id is required';
+    } else if (!/^\d+$/.test(entityIdText) || !Number.isSafeInteger(Number(entityIdText)) || Number(entityIdText) <= 0) {
+      errors.entityId = 'Entity id must be a positive whole number';
+    }
+    if (Object.keys(errors).length > 0) {
+      res.status(400).json({ error: 'VALIDATION', errors });
+      return;
+    }
+    const role = res.locals.role as Role;
+    const items = listAuditEntries(db, entityType, Number(entityIdText)).map((entry) => auditResponse(entry, role));
+    res.status(200).json({ items });
   });
 
   // AB#1234, criteria 2 to 9: offers and managers. Unregistered /api paths still fall through to the JSON 404.

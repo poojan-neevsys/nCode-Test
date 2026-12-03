@@ -1,5 +1,6 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { ROLES, fetchMe, getStoredRole, isRole, storeRole, type Me, type Role } from './api';
+import { AuditPage } from './AuditPage';
 import { OfferForm } from './OfferForm';
 import { OffersListPage } from './OffersListPage';
 
@@ -7,6 +8,7 @@ const PAGE_LABELS: Record<string, string> = {
   '/': 'Home',
   '/offers': 'Offers',
   '/offers/new': 'New offer',
+  '/audit': 'Audit log',
 };
 
 type LoadState = 'loading' | 'ready' | 'error';
@@ -95,6 +97,10 @@ export default function App() {
     }
     if (path === '/offers/new') {
       return <OfferForm key="new-offer" role={role} offerId={null} navigate={navigate} />;
+    }
+    // AB#1234 (audit log), criterion 7: the audit page is shown only when /api/me lists it (sys_admin).
+    if (path === '/audit') {
+      return <AuditPage role={role} />;
     }
     const match = /^\/offers\/(\d+)$/.exec(path);
     if (match) {

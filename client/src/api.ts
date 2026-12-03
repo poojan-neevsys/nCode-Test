@@ -83,6 +83,25 @@ export interface OfferErrorBody {
   status?: string;
 }
 
+// AB#1234 (audit log): entries from GET /api/audit. changes (with values) is only sent to hr_admin.
+export interface AuditChange {
+  field: string;
+  oldValue: string | number | null;
+  newValue: string | number | null;
+}
+
+export interface AuditEntry {
+  id: number;
+  entityType: string;
+  entityId: number;
+  action: 'created' | 'updated';
+  actor: string;
+  occurredAt: string;
+  offerVersion: number | null;
+  changedFields: string[];
+  changes?: AuditChange[];
+}
+
 export function sendJson(path: string, role: Role, method: 'POST' | 'PUT', body: unknown): Promise<Response> {
   return fetch(path, {
     method,

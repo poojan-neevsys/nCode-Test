@@ -1,6 +1,8 @@
 import type express from 'express';
 import type { DatabaseSync } from 'node:sqlite';
+import { addAuditEntry, type AuditChange, type AuditValue } from './audit';
 import { registerStaffRoute } from './auth';
+import type { Role } from './permissions';
 
 // AB#1234 (story: HR Admin creates and saves a draft offer).
 
@@ -257,6 +259,55 @@ function nextTimestamp(previous: string): string {
   return new Date(Number.isNaN(previousMs) || nowMs > previousMs ? nowMs : previousMs + 1).toISOString();
 }
 
+// AB#1234 audit story: the offer fields recorded in the audit log, in a fixed order.
+const AUDITED_FIELDS: (keyof OfferInput)[] = [
+  'firstName',
+  'lastName',
+  'email',
+  'phone',
+  'joiningDate',
+  'managerId',
+];
+
+function storedOfferFields(row: OfferRow): OfferInput {
+  return {
+    firstName: row.first_name,
+    lastName: row.last_name,
+    email: row.email,
+    phone: row.phone,
+    joiningDate: row.joining_date,
+    managerId: row.manager_id,
+  };
+}
+
+// AB#1234 audit story, criterion 2: a create lists every field with no old value; a save lists only the
+// fields whose value changed, with the old and new values.
+function offerChanges(before: OfferRow | undefined, after: OfferInput): AuditChange[] {
+  const stored = before ? storedOfferFields(before) : undefined;
+  const changes: AuditChange[] = [];
+  for (const field of AUDITED_FIELDS) {
+    const oldValue: AuditValue = stored ? stored[field] : null;
+    const newValue: AuditValue = after[field];
+    if (!stored || oldValue !== newValue) {
+      changes.push({ field, oldValue, newValue });
+    }
+  }
+  return changes;
+}
+
+// AB#1234 audit story, criterion 1: the offer change and its audit entry commit together, or neither does.
+function inTransaction<T>(db: DatabaseSync, work: () => T): T {
+  db.exec('BEGIN');
+  try {
+    const result = work();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
 function toOfferResponse(row: OfferRow) {
   return {
     id: row.id,
@@ -302,14 +353,27 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync): voi
       res.status(400).json({ error: 'VALIDATION', errors });
       return;
     }
+    const role = res.locals.role as Role;
     const now = new Date().toISOString();
-    const result = db
-      .prepare(
-        `INSERT INTO offers (status, first_name, last_name, email, phone, joining_date, manager_id, created_at, updated_at)
-         VALUES ('draft', ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(input.firstName, input.lastName, input.email, input.phone, input.joiningDate, input.managerId, now, now);
-    const id = Number(result.lastInsertRowid);
+    // AB#1234 audit story, criterion 2: the new offer and its "created" audit entry are stored in one transaction.
+    const id = inTransaction(db, () => {
+      const result = db
+        .prepare(
+          `INSERT INTO offers (status, first_name, last_name, email, phone, joining_date, manager_id, created_at, updated_at)
+           VALUES ('draft', ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(input.firstName, input.lastName, input.email, input.phone, input.joiningDate, input.managerId, now, now);
+      const newId = Number(result.lastInsertRowid);
+      addAuditEntry(db, {
+        entityType: 'offer',
+        entityId: newId,
+        action: 'created',
+        actor: role,
+        offerVersion: null,
+        changes: offerChanges(undefined, input),
+      });
+      return newId;
+    });
     const row = findOffer(db, id) as OfferRow;
     res.status(201).json({ ...toOfferResponse(row), warnings: findDuplicateWarnings(db, row.email, id) });
   });
@@ -331,20 +395,36 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync): voi
       res.status(400).json({ error: 'VALIDATION', errors });
       return;
     }
-    db.prepare(
-      `UPDATE offers
-       SET first_name = ?, last_name = ?, email = ?, phone = ?, joining_date = ?, manager_id = ?, updated_at = ?
-       WHERE id = ?`,
-    ).run(
-      input.firstName,
-      input.lastName,
-      input.email,
-      input.phone,
-      input.joiningDate,
-      input.managerId,
-      nextTimestamp(existing.updated_at),
-      id,
-    );
+    const role = res.locals.role as Role;
+    const changes = offerChanges(existing, input);
+    // AB#1234 audit story, criterion 2: the save and its "updated" audit entry are stored in one transaction.
+    // Criterion 4: a save that changes no field writes no audit entry.
+    inTransaction(db, () => {
+      db.prepare(
+        `UPDATE offers
+         SET first_name = ?, last_name = ?, email = ?, phone = ?, joining_date = ?, manager_id = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(
+        input.firstName,
+        input.lastName,
+        input.email,
+        input.phone,
+        input.joiningDate,
+        input.managerId,
+        nextTimestamp(existing.updated_at),
+        id,
+      );
+      if (changes.length > 0) {
+        addAuditEntry(db, {
+          entityType: 'offer',
+          entityId: id,
+          action: 'updated',
+          actor: role,
+          offerVersion: null,
+          changes,
+        });
+      }
+    });
     const row = findOffer(db, id) as OfferRow;
     res.status(200).json({ ...toOfferResponse(row), warnings: findDuplicateWarnings(db, row.email, id) });
   });

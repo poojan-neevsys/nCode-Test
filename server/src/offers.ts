@@ -9,8 +9,19 @@ import {
   validateCompensation,
   type Compensation,
 } from './compensation';
-import { queueNotification } from './notifications';
+import { queueInvitationNotification, queueNotification } from './notifications';
 import type { Role } from './permissions';
+import {
+  createInvitationToken,
+  invitationBody,
+  invitationExpiry,
+  invitationLink,
+  INVITATION_EVENT,
+  INVITATION_SUBJECT,
+  listOfferVersions,
+  readInvitationStatus,
+  type InvitationSettings,
+} from './releases';
 import { formatAmount, formatJoiningDate, renderTemplate, type PlaceholderValues } from './templates';
 
 // AB#1234 (story: HR Admin creates and saves a draft offer).
@@ -18,6 +29,9 @@ import { formatAmount, formatJoiningDate, renderTemplate, type PlaceholderValues
 type OfferRow = {
   id: number;
   status: string;
+  // AB#1234 (story: Release an approved offer and send the candidate a secure invitation): the version number of the
+  // current version, or null before release.
+  current_version: number | null;
   // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 4: the comment of the
   // latest status change, or null.
   review_comment: string | null;
@@ -67,7 +81,9 @@ const TEMPLATE_MESSAGE = 'Choose an active template from the list';
 const OFFER_SELECT = `SELECT offers.*,
     requisitions.number AS requisition_number,
     requisitions.job_title AS requisition_job_title,
-    requisitions.department AS requisition_department
+    requisitions.department AS requisition_department,
+    (SELECT MAX(offer_versions.version_number) FROM offer_versions
+       WHERE offer_versions.offer_id = offers.id AND offer_versions.status = 'current') AS current_version
   FROM offers
   LEFT JOIN requisitions ON requisitions.id = offers.requisition_id`;
 
@@ -420,6 +436,8 @@ function toOfferResponse(row: OfferRow) {
           },
     // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 4: shown on the offer page.
     reviewComment: row.review_comment,
+    // AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 2: null before release.
+    currentVersion: row.current_version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -458,7 +476,8 @@ function renderLetter(db: DatabaseSync, row: OfferRow, body: string, key: Buffer
 }
 
 // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criteria 1 to 7.
-type OfferAction = 'submit' | 'approve' | 'request_changes';
+// AB#1234 (story: Release an approved offer and send the candidate a secure invitation): release is the fourth action.
+type OfferAction = 'submit' | 'approve' | 'request_changes' | 'release';
 
 interface ActionRule {
   // The only role that may perform the action (criterion 7 checks it before the status).
@@ -466,8 +485,8 @@ interface ActionRule {
   // Statuses the offer must be in for the action (criterion 7).
   from: readonly string[];
   to: string;
-  // Criterion 6: the notification goes to this staff role.
-  notifyRole: 'hr_admin' | 'approver';
+  // Criterion 6: the notification goes to this staff role. Release sends its email to the candidate instead.
+  notifyRole?: 'hr_admin' | 'approver';
   event: string;
   subject: (candidateName: string) => string;
 }
@@ -496,6 +515,13 @@ const ACTION_RULES: Record<OfferAction, ActionRule> = {
     notifyRole: 'hr_admin',
     event: 'offer_changes_requested',
     subject: (name) => `Changes requested on the offer for ${name}`,
+  },
+  release: {
+    role: 'hr_admin',
+    from: ['approved'],
+    to: 'released',
+    event: 'offer_released',
+    subject: (name) => `Offer for ${name} was released`,
   },
 };
 
@@ -551,7 +577,101 @@ function missingForSubmit(db: DatabaseSync, row: OfferRow, key: Buffer): string[
   return missing;
 }
 
-export function registerOfferRoutes(app: express.Express, db: DatabaseSync, compensationKey: Buffer): void {
+// AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criteria 1, 2, 4 and 5.
+// Runs inside the caller's transaction: the status change, the new current version, the invitation, its queued email
+// and the audit entry are stored together or not at all. The guarded UPDATE means only one of two concurrent releases
+// succeeds. Returns the new version number, or null when the offer is no longer approved.
+function releaseInTransaction(
+  db: DatabaseSync,
+  existing: OfferRow,
+  actor: Role,
+  key: Buffer,
+  settings: InvitationSettings,
+): number | null {
+  const id = existing.id;
+  const now = new Date();
+  const releasedAt = now.toISOString();
+  const result = db
+    .prepare("UPDATE offers SET status = 'released', updated_at = ? WHERE id = ? AND status = 'approved'")
+    .run(nextTimestamp(existing.updated_at), id);
+  if (Number(result.changes) !== 1) {
+    return null;
+  }
+  // missingForSubmit has already checked that an active template is chosen and that its letter has no missing values.
+  const template =
+    existing.template_id === null
+      ? undefined
+      : (db.prepare('SELECT body FROM templates WHERE id = ?').get(existing.template_id) as { body: string } | undefined);
+  if (!template) {
+    throw new Error(`Offer ${id} has no template to release`);
+  }
+  const letterText = renderLetter(db, existing, template.body, key).text;
+  const manager =
+    existing.manager_id === null
+      ? undefined
+      : (db.prepare('SELECT name FROM managers WHERE id = ?').get(existing.manager_id) as { name: string } | undefined);
+
+  // Criterion 1: version n is current; the earlier current version becomes superseded. Its terms never change.
+  const versionNumber = (
+    db.prepare('SELECT COALESCE(MAX(version_number), 0) + 1 AS next FROM offer_versions WHERE offer_id = ?').get(id) as {
+      next: number;
+    }
+  ).next;
+  db.prepare("UPDATE offer_versions SET status = 'superseded' WHERE offer_id = ? AND status = 'current'").run(id);
+  const inserted = db
+    .prepare(
+      `INSERT INTO offer_versions (offer_id, version_number, status, first_name, last_name, job_title, department,
+         requisition_number, joining_date, manager_name, compensation_encrypted, letter_text, released_at)
+       VALUES (?, ?, 'current', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      versionNumber,
+      existing.first_name,
+      existing.last_name,
+      existing.requisition_job_title,
+      existing.requisition_department,
+      existing.requisition_number,
+      existing.joining_date,
+      manager?.name ?? null,
+      existing.compensation_encrypted,
+      letterText,
+      releasedAt,
+    );
+  const versionId = Number(inserted.lastInsertRowid);
+
+  // Criteria 2 and 3: the token is random, only its hash is stored, and the link goes only into the queued email.
+  const { token, tokenHash } = createInvitationToken();
+  const notificationId = queueInvitationNotification(db, {
+    recipientValue: existing.email,
+    event: INVITATION_EVENT,
+    subject: INVITATION_SUBJECT,
+    body: invitationBody(existing.first_name, invitationLink(settings, token), settings),
+  });
+  db.prepare(
+    `INSERT INTO invitations (offer_id, version_id, token_hash, expires_at, used_at, notification_id, created_at)
+     VALUES (?, ?, ?, ?, NULL, ?, ?)`,
+  ).run(id, versionId, tokenHash, invitationExpiry(settings, now), notificationId, releasedAt);
+
+  // Criterion 2: one audit entry with the version number. It holds no token and no compensation.
+  addAuditEntry(db, {
+    entityType: 'offer',
+    entityId: id,
+    action: 'status_changed',
+    actor,
+    offerVersion: versionNumber,
+    before: { status: 'approved' },
+    after: { status: 'released', version: versionNumber },
+  });
+  return versionNumber;
+}
+
+export function registerOfferRoutes(
+  app: express.Express,
+  db: DatabaseSync,
+  compensationKey: Buffer,
+  invitationSettings: InvitationSettings,
+): void {
   // AB#1234, criterion 7: managers for the manager select list.
   registerStaffRoute(app, 'GET', '/api/managers', (_req, res) => {
     const items = db.prepare('SELECT id, name, email FROM managers ORDER BY id').all();
@@ -573,7 +693,13 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
     }
     // AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 5: included for
     // hr_admin and approver only (sys_admin cannot reach this route). The list endpoint never includes it.
-    res.status(200).json({ ...toOfferResponse(row), compensation: readCompensation(row, compensationKey) });
+    // AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 8: the delivery status
+    // of the latest invitation's email, or null before release.
+    res.status(200).json({
+      ...toOfferResponse(row),
+      compensation: readCompensation(row, compensationKey),
+      invitationStatus: readInvitationStatus(db, row.id),
+    });
   });
 
   // AB#1234, criterion 2: a new offer always starts in status draft.
@@ -755,6 +881,36 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
         return;
       }
     }
+    if (action === 'release') {
+      // AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 3: the joining
+      // date is checked before the required data (INCOMPLETE). Nothing is changed when either check fails.
+      if (existing.joining_date !== null && existing.joining_date < localDateString()) {
+        res.status(409).json({ error: 'JOINING_DATE_PASSED' });
+        return;
+      }
+      const missing = missingForSubmit(db, existing, compensationKey);
+      if (missing.length > 0) {
+        res.status(400).json({ error: 'INCOMPLETE', missing });
+        return;
+      }
+      let versionNumber: number | null;
+      try {
+        // AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criteria 1, 2 and 4.
+        versionNumber = runInTransaction(db, () => releaseInTransaction(db, existing, role, compensationKey, invitationSettings));
+      } catch (err) {
+        console.error('Offer release failed and was rolled back:', err);
+        res.status(500).json({ error: 'INTERNAL' });
+        return;
+      }
+      if (versionNumber === null) {
+        const current = findOffer(db, id);
+        res.status(409).json({ error: 'NOT_ALLOWED', status: current?.status ?? fromStatus });
+        return;
+      }
+      const row = findOffer(db, id) as OfferRow;
+      res.status(200).json({ ...toOfferResponse(row), invitationStatus: readInvitationStatus(db, id) });
+      return;
+    }
     const candidateName = `${existing.first_name} ${existing.last_name}`;
     const updatedAt = nextTimestamp(existing.updated_at);
     // Notification fields: only the allowlisted, non-compensation values (see notifications.ts).
@@ -790,13 +946,15 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
           before: { status: fromStatus, comment: existing.review_comment },
           after: { status: rule.to, comment: commentValue },
         });
-        queueNotification(db, {
-          recipientType: 'staff_role',
-          recipientValue: rule.notifyRole,
-          event: rule.event,
-          subject: rule.subject(candidateName),
-          fields: notificationFields,
-        });
+        if (rule.notifyRole !== undefined) {
+          queueNotification(db, {
+            recipientType: 'staff_role',
+            recipientValue: rule.notifyRole,
+            event: rule.event,
+            subject: rule.subject(candidateName),
+            fields: notificationFields,
+          });
+        }
         return true;
       });
     } catch (err) {
@@ -890,5 +1048,17 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
     }
     const { text, missing } = renderLetter(db, row, template.body, compensationKey);
     res.status(200).json({ text, missing });
+  });
+
+  // AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 6: hr_admin and
+  // approver read the versions, newest first, with their terms (including compensation) and letter text.
+  registerStaffRoute(app, 'GET', '/api/offers/:id/versions', (req, res) => {
+    const id = parseOfferId(req.params.id);
+    const row = id === null ? undefined : findOffer(db, id);
+    if (!row) {
+      res.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    res.status(200).json({ items: listOfferVersions(db, row.id, compensationKey) });
   });
 }

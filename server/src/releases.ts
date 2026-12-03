@@ -1,0 +1,125 @@
+import crypto from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { decryptCompensation, type Compensation } from './compensation';
+import type { NotificationStatus } from './notifications';
+
+// AB#1234 (story: Release an approved offer and send the candidate a secure invitation).
+
+// Criterion 3 (assumed, Q-036 open): a random 32-byte token, sent in the link <PUBLIC_BASE_URL>/invite/<token>.
+// Only its SHA-256 hash is stored.
+const TOKEN_BYTES = 32;
+export const INVITATION_PATH = '/invite/';
+export const INVITATION_SUBJECT = 'Your offer from NeevSys';
+export const INVITATION_EVENT = 'offer_invitation';
+
+export interface InvitationSettings {
+  publicBaseUrl: string;
+  ttlHours: number;
+}
+
+export interface NewInvitationToken {
+  // Sent to the candidate in the link only; never stored, logged or returned by the API.
+  token: string;
+  // The only form of the token that is stored.
+  tokenHash: string;
+}
+
+export function hashInvitationToken(token: string): string {
+  return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+export function createInvitationToken(): NewInvitationToken {
+  const token = crypto.randomBytes(TOKEN_BYTES).toString('base64url');
+  return { token, tokenHash: hashInvitationToken(token) };
+}
+
+export function invitationLink(settings: InvitationSettings, token: string): string {
+  return `${settings.publicBaseUrl}${INVITATION_PATH}${token}`;
+}
+
+// Criterion 3: the expiry is INVITATION_TTL_HOURS after the time the invitation is created.
+export function invitationExpiry(settings: InvitationSettings, now: Date): string {
+  return new Date(now.getTime() + settings.ttlHours * 60 * 60 * 1000).toISOString();
+}
+
+// Criterion 2: the invitation email body. It holds the first name and the link only, never compensation.
+export function invitationBody(firstName: string, link: string, settings: InvitationSettings): string {
+  return [
+    `Hello ${firstName},`,
+    '',
+    'Your offer from NeevSys is ready. Open this secure link to view it:',
+    link,
+    '',
+    `This link can be used once and expires after ${settings.ttlHours} hours.`,
+  ].join('\n');
+}
+
+export interface OfferVersionResponse {
+  number: number;
+  status: 'current' | 'superseded';
+  releasedAt: string;
+  terms: {
+    firstName: string;
+    lastName: string;
+    jobTitle: string | null;
+    department: string | null;
+    requisitionNumber: string | null;
+    joiningDate: string | null;
+    managerName: string | null;
+    compensation: Compensation | null;
+  };
+  letterText: string;
+}
+
+interface OfferVersionRow {
+  version_number: number;
+  status: 'current' | 'superseded';
+  released_at: string;
+  first_name: string;
+  last_name: string;
+  job_title: string | null;
+  department: string | null;
+  requisition_number: string | null;
+  joining_date: string | null;
+  manager_name: string | null;
+  compensation_encrypted: string | null;
+  letter_text: string;
+}
+
+// Criterion 6: newest first. A version's stored terms and letter are returned as they were when it was created.
+export function listOfferVersions(db: DatabaseSync, offerId: number, key: Buffer): OfferVersionResponse[] {
+  const rows = db
+    .prepare('SELECT * FROM offer_versions WHERE offer_id = ? ORDER BY version_number DESC')
+    .all(offerId) as unknown as OfferVersionRow[];
+  return rows.map((row) => ({
+    number: row.version_number,
+    status: row.status,
+    releasedAt: row.released_at,
+    terms: {
+      firstName: row.first_name,
+      lastName: row.last_name,
+      jobTitle: row.job_title,
+      department: row.department,
+      requisitionNumber: row.requisition_number,
+      joiningDate: row.joining_date,
+      managerName: row.manager_name,
+      compensation: row.compensation_encrypted === null ? null : decryptCompensation(key, row.compensation_encrypted),
+    },
+    letterText: row.letter_text,
+  }));
+}
+
+// Criterion 8 (status page): the delivery status of the notification of the latest invitation, or null before release.
+export function readInvitationStatus(db: DatabaseSync, offerId: number): NotificationStatus | null {
+  const row = db
+    .prepare(
+      `SELECT notifications.status AS status
+       FROM invitations
+       JOIN notifications ON notifications.id = invitations.notification_id
+       WHERE invitations.offer_id = ?
+       ORDER BY invitations.id DESC
+       LIMIT 1`,
+    )
+    .get(offerId) as { status: NotificationStatus } | undefined;
+  return row ? row.status : null;
+}

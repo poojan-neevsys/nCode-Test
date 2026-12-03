@@ -15,7 +15,12 @@ function main(): void {
   // Notifications story, criterion 3: the delivery worker runs every 5 seconds while the server runs.
   startDeliveryWorker(db, createTransport(config.notifyTransport, db));
 
-  const app = createApp({ db, compensationKey: config.compensationKey });
+  const app = createApp({
+    db,
+    compensationKey: config.compensationKey,
+    publicBaseUrl: config.publicBaseUrl,
+    invitationTtlHours: config.invitationTtlHours,
+  });
   app.listen(config.port, () => {
     console.log(`HR Onboarding Portal listening on port ${config.port}`);
   });

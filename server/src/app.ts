@@ -28,12 +28,18 @@ export interface AppOptions {
   clientDir?: string;
   // AB#1234 (story: Record annual compensation that only permitted roles can see): loaded from COMPENSATION_KEY by loadConfig.
   compensationKey?: Buffer;
+  // AB#1234 (story: Release an approved offer and send the candidate a secure invitation): PUBLIC_BASE_URL and
+  // INVITATION_TTL_HOURS, loaded by loadConfig.
+  publicBaseUrl?: string;
+  invitationTtlHours?: number;
 }
 
 export function createApp({
   db,
   clientDir = CLIENT_DIST_DIR,
   compensationKey = DEV_COMPENSATION_KEY,
+  publicBaseUrl = 'http://localhost:3000',
+  invitationTtlHours = 168,
 }: AppOptions): express.Express {
   const app = express();
   app.disable('x-powered-by');
@@ -88,7 +94,7 @@ export function createApp({
   });
 
   // AB#1234, criteria 2 to 9: offers and managers. Unregistered /api paths still fall through to the JSON 404.
-  registerOfferRoutes(app, db, compensationKey);
+  registerOfferRoutes(app, db, compensationKey, { publicBaseUrl, ttlHours: invitationTtlHours });
 
   // AB#1234 (story: Link an offer to an open job requisition), criterion 2: requisition search for the offer form.
   registerRequisitionRoutes(app, db);

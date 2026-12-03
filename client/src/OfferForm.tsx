@@ -4,6 +4,7 @@ import {
   readJson,
   sendJson,
   type Compensation,
+  type InvitationStatus,
   type Manager,
   type Offer,
   type OfferErrorBody,
@@ -352,6 +353,10 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
   const [offerStatus, setOfferStatus] = useState<string | null>(null);
   // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 4: the latest review comment.
   const [reviewComment, setReviewComment] = useState<string | null>(null);
+  // AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 8: the current version
+  // number and the latest invitation's delivery status, both null before release.
+  const [currentVersion, setCurrentVersion] = useState<number | null>(null);
+  const [invitationStatus, setInvitationStatus] = useState<InvitationStatus | null>(null);
   const [loadState, setLoadState] = useState<LoadState>(isNew ? 'ready' : 'loading');
   const [requisition, setRequisition] = useState<RequisitionSummary | null>(null);
   // AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 6: from GET /api/offers/:id.
@@ -458,6 +463,8 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
         setSavedTemplateId(stored);
         setOfferStatus(offer.status);
         setReviewComment(offer.reviewComment ?? null);
+        setCurrentVersion(offer.currentVersion ?? null);
+        setInvitationStatus(offer.invitationStatus ?? null);
         setSavedDraft(draftKey(toFormValues(offer), offer.requisition, stored));
         setLoadState('ready');
       })
@@ -623,9 +630,13 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
           offerStatus={offerStatus}
           reviewComment={reviewComment}
           hasUnsavedEdits={hasUnsavedEdits}
+          currentVersion={currentVersion}
+          invitationStatus={invitationStatus}
           onChanged={(changed) => {
             setOfferStatus(changed.status);
             setReviewComment(changed.reviewComment ?? null);
+            setCurrentVersion(changed.currentVersion ?? null);
+            setInvitationStatus(changed.invitationStatus ?? null);
             // The audit section reloads so the status_changed entry appears.
             setAuditVersion((version) => version + 1);
           }}

@@ -11,12 +11,22 @@ import {
   type RequisitionSummary,
   type Role,
   type SavedOffer,
+  type Template,
 } from './api';
 import { AuditLog } from './AuditLog';
 import { CompensationSection } from './CompensationSection';
+import { LetterPreview } from './LetterPreview';
 
 // AB#1234, criteria 2 to 8: the offer form for /offers/new (create) and /offers/:id (view and save a draft).
-type FieldName = 'firstName' | 'lastName' | 'email' | 'phone' | 'joiningDate' | 'managerId' | 'requisitionId';
+type FieldName =
+  | 'firstName'
+  | 'lastName'
+  | 'email'
+  | 'phone'
+  | 'joiningDate'
+  | 'managerId'
+  | 'requisitionId'
+  | 'templateId';
 const FIELD_ORDER: FieldName[] = [
   'firstName',
   'lastName',
@@ -25,6 +35,7 @@ const FIELD_ORDER: FieldName[] = [
   'joiningDate',
   'managerId',
   'requisitionId',
+  'templateId',
 ];
 
 interface FormValues {
@@ -64,7 +75,7 @@ function toFormValues(offer: Offer): FormValues {
   };
 }
 
-function toRequestBody(values: FormValues, requisition: RequisitionSummary | null) {
+function toRequestBody(values: FormValues, requisition: RequisitionSummary | null, templateId: string) {
   return {
     firstName: values.firstName,
     lastName: values.lastName,
@@ -74,6 +85,8 @@ function toRequestBody(values: FormValues, requisition: RequisitionSummary | nul
     managerId: values.managerId === '' ? null : Number(values.managerId),
     // AB#1234 (story: Link an offer to an open job requisition), criterion 4: null removes the link.
     requisitionId: requisition === null ? null : requisition.id,
+    // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 4: an empty choice removes the template.
+    templateId: templateId === '' ? null : Number(templateId),
   };
 }
 
@@ -336,6 +349,12 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
   const [compensation, setCompensation] = useState<Compensation | null>(null);
   const [managers, setManagers] = useState<Manager[]>([]);
   const [managersFailed, setManagersFailed] = useState(false);
+  // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 4: active templates for the picker.
+  const [templates, setTemplates] = useState<Template[]>([]);
+  const [templatesFailed, setTemplatesFailed] = useState(false);
+  // The picked template ('' for none) and the one stored on the offer. A preview saves the pick first when they differ.
+  const [templateId, setTemplateId] = useState('');
+  const [savedTemplateId, setSavedTemplateId] = useState('');
   const [warnings, setWarnings] = useState<OfferWarning[]>(() => (isNew ? [] : warningsFromHistory()));
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState('');
@@ -372,6 +391,30 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
   }, [role]);
 
   useEffect(() => {
+    let cancelled = false;
+    apiFetch('/api/templates', role)
+      .then(async (res) => {
+        const data = res.ok ? await readJson<{ items: Template[] }>(res) : null;
+        if (cancelled) {
+          return;
+        }
+        if (data) {
+          setTemplates(data.items);
+        } else {
+          setTemplatesFailed(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTemplatesFailed(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [role]);
+
+  useEffect(() => {
     if (offerId === null) {
       return;
     }
@@ -397,6 +440,9 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
         setValues(toFormValues(offer));
         setRequisition(offer.requisition);
         setCompensation(offer.compensation ?? null);
+        const stored = offer.templateId === null ? '' : String(offer.templateId);
+        setTemplateId(stored);
+        setSavedTemplateId(stored);
         setOfferStatus(offer.status);
         setLoadState('ready');
       })
@@ -450,12 +496,9 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
     setFormError('The offer could not be saved because of a server error. Your changes are still here; try again.');
   }
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!canEdit || saving) {
-      return;
-    }
-    const body = toRequestBody(values, requisition);
+  // Saves the draft. Resolves true only when the server stored it.
+  async function saveDraft(): Promise<boolean> {
+    const body = toRequestBody(values, requisition, templateId);
     setSaving(true);
     setFieldErrors({});
     setFormError('');
@@ -472,23 +515,48 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
         if (isNew) {
           // AB#1234, criterion 6: the new offer opens at /offers/:id.
           navigate(`/offers/${saved.id}`, { warnings: saved.warnings ?? [] });
-          return;
+          return true;
         }
         setValues(toFormValues(saved));
         setRequisition(saved.requisition);
+        const stored = saved.templateId === null ? '' : String(saved.templateId);
+        setTemplateId(stored);
+        setSavedTemplateId(stored);
         setOfferStatus(saved.status);
         setAuditVersion((version) => version + 1);
         setStatusMessage('Draft saved.');
-        return;
+        return true;
       }
       setStatusMessage('');
       handleSaveFailure(res.status, data);
+      return false;
     } catch {
       setStatusMessage('');
       setFormError('The offer could not be saved because the connection failed. Your changes are still here; try again.');
+      return false;
     } finally {
       setSaving(false);
     }
+  }
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canEdit || saving) {
+      return;
+    }
+    await saveDraft();
+  }
+
+  // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 5: a template picked on the form
+  // is saved before its preview is requested. Other changes are not saved by the preview.
+  async function prepareLetter(): Promise<boolean> {
+    if (!canEdit || templateId === savedTemplateId) {
+      return true;
+    }
+    if (saving) {
+      return false;
+    }
+    return saveDraft();
   }
 
   if (loadState === 'loading') {
@@ -627,12 +695,40 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
           onChange={setRequisition}
         />
 
+        {/* AB#1234 (story: Maintain offer letter templates and preview the letter), criteria 4 and 8: pick a template; it is saved with the draft. */}
+        <div>
+          <label htmlFor={fieldId('templateId')}>Offer letter template</label>
+          <br />
+          <select
+            id={fieldId('templateId')}
+            value={templateId}
+            disabled={!canEdit}
+            aria-invalid={fieldErrors.templateId ? true : undefined}
+            aria-describedby={fieldErrors.templateId ? `${fieldId('templateId')}-error` : undefined}
+            onChange={(event) => setTemplateId(event.target.value)}
+          >
+            <option value="">No template</option>
+            {templates.map((template) => (
+              <option key={template.id} value={String(template.id)}>
+                {template.name}
+              </option>
+            ))}
+          </select>
+          {templatesFailed && <p>The template list could not be loaded.</p>}
+          {fieldErrors.templateId && <p id={`${fieldId('templateId')}-error`}>{fieldErrors.templateId}</p>}
+        </div>
+
         <p>
           <button type="submit" disabled={!canEdit || saving}>
             Save draft
           </button>
         </p>
       </form>
+
+      {/* AB#1234 (story: Maintain offer letter templates and preview the letter), criteria 5 to 7: hr_admin and approver preview the letter. */}
+      {offerId !== null && (role === 'hr_admin' || role === 'approver') && (
+        <LetterPreview role={role} offerId={offerId} prepare={prepareLetter} />
+      )}
 
       {/* AB#1234 (story: Record annual compensation that only permitted roles can see), criteria 6 and 9: hr_admin and approver
           see the amount; the server never returns it to sys_admin. */}

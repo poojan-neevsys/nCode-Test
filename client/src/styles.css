@@ -419,6 +419,40 @@ li[role='option'][aria-selected='true'] {
   border-color: #d6d3d1;
 }
 
+/* Lifecycle tracker (OfferTracker): each stage is coloured by its state; the state text is always shown too. */
+.tracker-stage {
+  padding: 4px 0 4px 10px;
+  border-left: 3px solid #d6d3d1;
+  color: #57534e;
+}
+
+.tracker-done {
+  color: #166534;
+  border-left-color: #16a34a;
+}
+
+.tracker-current {
+  color: #134e4a;
+  font-weight: 600;
+  border-left-color: #0f766e;
+}
+
+.tracker-upcoming {
+  color: #57534e;
+  border-left-color: #d6d3d1;
+}
+
+.badge {
+  display: inline-block;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid #fcd34d;
+  border-radius: 4px;
+  color: #78350f;
+  background: #fffbeb;
+}
+
 /* Dialogs: centered, white, 24px padding, backdrop, buttons in a row at the bottom. */
 dialog {
   box-sizing: border-box;

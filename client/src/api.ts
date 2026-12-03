@@ -175,6 +175,42 @@ export async function fetchAuditEntries(role: Role, offerId: number): Promise<Au
   return data.items;
 }
 
+// AB#1234 (story: Show a lifecycle tracker on each offer), criteria 1 and 6: returned by GET /api/offers/:id/timeline.
+// The frozen and reverted markers are null unless set. Events are status changes, newest first.
+export type TimelineStageState = 'done' | 'current' | 'upcoming';
+
+export interface TimelineStage {
+  name: string;
+  state: TimelineStageState;
+}
+
+export interface TimelineMarker {
+  reason: string | null;
+  time: string | null;
+}
+
+export interface TimelineEvent {
+  action: string;
+  actor: string;
+  time: string;
+}
+
+export interface OfferTimeline {
+  status: string;
+  stages: TimelineStage[];
+  frozen: TimelineMarker | null;
+  reverted: TimelineMarker | null;
+  events: TimelineEvent[];
+}
+
+export async function fetchOfferTimeline(role: Role, offerId: number): Promise<OfferTimeline> {
+  const res = await apiFetch(`/api/offers/${offerId}/timeline`, role);
+  if (!res.ok) {
+    throw new Error(`GET /api/offers/${offerId}/timeline failed with status ${res.status}`);
+  }
+  return (await res.json()) as OfferTimeline;
+}
+
 // AB#1234 (story: Candidate views the current offer version), criteria 1 to 4: returned by GET /api/candidate/offer.
 // isCurrent is false while HR is revising the offer; the latest version is then shown read-only.
 export interface CandidateOffer {

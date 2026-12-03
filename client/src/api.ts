@@ -94,6 +94,8 @@ export interface Offer {
   candidateResponse?: CandidateResponseSummary | null;
   // AB#1234 (story: Candidate declines the offer with a reason), criterion 6: null until the candidate declines.
   candidateDecline?: CandidateDeclineSummary | null;
+  // AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 7: null until the candidate asks.
+  candidateRequest?: CandidateRequestSummary | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -199,6 +201,15 @@ export interface CandidateResponseSummary {
 // AB#1234 (story: Candidate declines the offer with a reason), criterion 6: the candidate's latest decline, shown on
 // /offers/:id with its reason, version and time. Null when the candidate has not declined.
 export interface CandidateDeclineSummary {
+  versionNumber: number;
+  text: string | null;
+  respondedAt: string;
+}
+
+// AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 7: the candidate's latest request,
+// shown on /offers/:id with its type, text, version and time. Null when the candidate has not asked for anything.
+export interface CandidateRequestSummary {
+  type: 'corrections' | 'conditional';
   versionNumber: number;
   text: string | null;
   respondedAt: string;

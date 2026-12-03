@@ -86,12 +86,8 @@ interface OfferVersionRow {
   letter_text: string;
 }
 
-// Criterion 6: newest first. A version's stored terms and letter are returned as they were when it was created.
-export function listOfferVersions(db: DatabaseSync, offerId: number, key: Buffer): OfferVersionResponse[] {
-  const rows = db
-    .prepare('SELECT * FROM offer_versions WHERE offer_id = ? ORDER BY version_number DESC')
-    .all(offerId) as unknown as OfferVersionRow[];
-  return rows.map((row) => ({
+function toVersionResponse(row: OfferVersionRow, key: Buffer): OfferVersionResponse {
+  return {
     number: row.version_number,
     status: row.status,
     releasedAt: row.released_at,
@@ -106,7 +102,29 @@ export function listOfferVersions(db: DatabaseSync, offerId: number, key: Buffer
       compensation: row.compensation_encrypted === null ? null : decryptCompensation(key, row.compensation_encrypted),
     },
     letterText: row.letter_text,
-  }));
+  };
+}
+
+// Criterion 6: newest first. A version's stored terms and letter are returned as they were when it was created.
+export function listOfferVersions(db: DatabaseSync, offerId: number, key: Buffer): OfferVersionResponse[] {
+  const rows = db
+    .prepare('SELECT * FROM offer_versions WHERE offer_id = ? ORDER BY version_number DESC')
+    .all(offerId) as unknown as OfferVersionRow[];
+  return rows.map((row) => toVersionResponse(row, key));
+}
+
+// AB#1234 (story: Download each released offer version as a PDF), criterion 4: one stored version of an offer, read only
+// from its snapshot. Null when the offer has no version with that number.
+export function readOfferVersion(
+  db: DatabaseSync,
+  offerId: number,
+  versionNumber: number,
+  key: Buffer,
+): OfferVersionResponse | null {
+  const row = db
+    .prepare('SELECT * FROM offer_versions WHERE offer_id = ? AND version_number = ?')
+    .get(offerId, versionNumber) as unknown as OfferVersionRow | undefined;
+  return row ? toVersionResponse(row, key) : null;
 }
 
 // Criterion 8 (status page): the delivery status of the notification of the latest invitation, or null before release.

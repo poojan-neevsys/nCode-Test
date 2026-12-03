@@ -18,6 +18,7 @@ import { AuditLog } from './AuditLog';
 import { CompensationSection } from './CompensationSection';
 import { LetterPreview } from './LetterPreview';
 import { OfferApprovalSection } from './OfferApprovalSection';
+import { VersionsSection } from './VersionsSection';
 
 // AB#1234, criteria 2 to 8: the offer form for /offers/new (create) and /offers/:id (view and save a draft).
 type FieldName =
@@ -793,6 +794,11 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
             setAuditVersion((version) => version + 1);
           }}
         />
+      )}
+
+      {/* AB#1234 (story: Download each released offer version as a PDF), criteria 1 and 5: the released versions and their PDFs. */}
+      {offerId !== null && (role === 'hr_admin' || role === 'approver') && (
+        <VersionsSection role={role} offerId={offerId} currentVersion={currentVersion} />
       )}
 
       {/* AB#1234 audit log story, criterion 6: hr_admin sees the audit entries of the offer on its page. */}

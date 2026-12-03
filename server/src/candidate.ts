@@ -3,7 +3,8 @@ import type express from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { addAuditEntry } from './audit';
 import { runInTransaction } from './db';
-import { hashInvitationToken } from './releases';
+import { hashInvitationToken, readOfferVersion } from './releases';
+import { renderOfferVersionPdf } from './version-pdf';
 
 // AB#1234 (story: Candidate signs in securely from the invitation link).
 
@@ -180,7 +181,86 @@ export function requireCandidateSession(db: DatabaseSync): express.RequestHandle
   };
 }
 
-export function registerCandidateRoutes(app: express.Express, db: DatabaseSync, settings: CandidateSettings): void {
+// AB#1234 (story: Candidate views the current offer version), criterion 2: the only offer data a candidate receives.
+// Built from one version snapshot; it holds no approval comments, audit entries or invitation data.
+export interface CandidateOfferResponse {
+  status: string;
+  canRespond: boolean;
+  // False when no version is current (HR is revising the offer); the latest version is then shown read-only.
+  isCurrent: boolean;
+  version: {
+    number: number;
+    releasedAt: string;
+  };
+  terms: {
+    firstName: string;
+    lastName: string;
+    jobTitle: string | null;
+    department: string | null;
+    joiningDate: string | null;
+    managerName: string | null;
+    annualAmount: number | null;
+    currency: string | null;
+  };
+  letterText: string;
+}
+
+function parseVersionNumber(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) {
+    return null;
+  }
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+// AB#1234 (story: Candidate views the current offer version), criteria 3 and 4: the current version is shown when there
+// is one, otherwise the latest version. canRespond is true only when the offer is released and the shown version is current.
+function readCandidateOffer(db: DatabaseSync, offerId: number, key: Buffer): CandidateOfferResponse | null {
+  const offer = db.prepare('SELECT status FROM offers WHERE id = ?').get(offerId) as unknown as
+    | { status: string }
+    | undefined;
+  if (!offer) {
+    return null;
+  }
+  const latest = db
+    .prepare(
+      `SELECT version_number FROM offer_versions WHERE offer_id = ?
+       ORDER BY (status = 'current') DESC, version_number DESC LIMIT 1`,
+    )
+    .get(offerId) as unknown as { version_number: number } | undefined;
+  if (!latest) {
+    return null;
+  }
+  const version = readOfferVersion(db, offerId, latest.version_number, key);
+  if (!version) {
+    return null;
+  }
+  const isCurrent = version.status === 'current';
+  return {
+    status: offer.status,
+    canRespond: isCurrent && offer.status === 'released',
+    isCurrent,
+    version: { number: version.number, releasedAt: version.releasedAt },
+    terms: {
+      firstName: version.terms.firstName,
+      lastName: version.terms.lastName,
+      jobTitle: version.terms.jobTitle,
+      department: version.terms.department,
+      joiningDate: version.terms.joiningDate,
+      managerName: version.terms.managerName,
+      annualAmount: version.terms.compensation?.annualAmount ?? null,
+      currency: version.terms.compensation?.currency ?? null,
+    },
+    letterText: version.letterText,
+  };
+}
+
+export function registerCandidateRoutes(
+  app: express.Express,
+  db: DatabaseSync,
+  settings: CandidateSettings,
+  compensationKey: Buffer,
+): void {
   // AB#1234 (story: Candidate signs in securely from the invitation link), criteria 2 to 4: opening a valid link signs the
   // candidate in and redirects to /candidate. Any other link gets the same 404 page.
   app.get('/invite/:token', (req, res) => {
@@ -203,6 +283,44 @@ export function registerCandidateRoutes(app: express.Express, db: DatabaseSync, 
   app.get('/api/candidate/me', (_req, res) => {
     const candidate = res.locals.candidate as CandidateLocals;
     res.status(200).json({ firstName: candidate.firstName, offerId: candidate.offerId });
+  });
+
+  // AB#1234 (story: Candidate views the current offer version), criteria 1 to 4: the candidate's own offer only. The
+  // session holds the offer id, so no other offer can be read.
+  app.get('/api/candidate/offer', (_req, res) => {
+    const candidate = res.locals.candidate as CandidateLocals;
+    const offer = readCandidateOffer(db, candidate.offerId, compensationKey);
+    if (!offer) {
+      res.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    res.status(200).json(offer);
+  });
+
+  // AB#1234 (story: Candidate views the current offer version), criterion 6: the PDF of one version of the candidate's own
+  // offer, built from its stored snapshot (story 11). Any other offer's version, or an unknown number, is 404.
+  app.get('/api/candidate/offer/versions/:n/pdf', async (req, res) => {
+    const candidate = res.locals.candidate as CandidateLocals;
+    try {
+      const versionNumber = parseVersionNumber(req.params.n);
+      const version =
+        versionNumber === null ? null : readOfferVersion(db, candidate.offerId, versionNumber, compensationKey);
+      if (versionNumber === null || !version) {
+        res.status(404).json({ error: 'NOT_FOUND' });
+        return;
+      }
+      const pdf = await renderOfferVersionPdf(version);
+      res
+        .status(200)
+        .set({
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `attachment; filename="offer-${candidate.offerId}-v${versionNumber}.pdf"`,
+        })
+        .send(pdf);
+    } catch (err) {
+      console.error('Candidate offer version PDF failed:', err);
+      res.status(500).json({ error: 'INTERNAL' });
+    }
   });
 
   // AB#1234 (story: Candidate signs in securely from the invitation link), criterion 6: the session is deleted and the

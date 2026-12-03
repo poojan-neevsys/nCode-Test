@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { addAuditEntry } from './audit';
 import { runInTransaction } from './db';
 import { queueNotification } from './notifications';
-import { hashInvitationToken, readLatestAcceptance, readOfferVersion } from './releases';
+import { hashInvitationToken, readLatestAcceptance, readLatestDecline, readOfferVersion } from './releases';
 import { renderOfferVersionPdf } from './version-pdf';
 
 // AB#1234 (story: Candidate signs in securely from the invitation link).
@@ -206,6 +206,8 @@ export interface CandidateOfferResponse {
   letterText: string;
   // AB#1234 (story: Candidate accepts the current offer version), criterion 7: the time of the candidate's acceptance, or null.
   acceptedAt: string | null;
+  // AB#1234 (story: Candidate declines the offer with a reason), criterion 5: the time of the candidate's decline, or null.
+  declinedAt: string | null;
 }
 
 function parseVersionNumber(raw: string): number | null {
@@ -240,10 +242,12 @@ function readCandidateOffer(db: DatabaseSync, offerId: number, key: Buffer): Can
   }
   const isCurrent = version.status === 'current';
   const acceptance = readLatestAcceptance(db, offerId);
+  const decline = readLatestDecline(db, offerId);
   return {
     status: offer.status,
     canRespond: isCurrent && offer.status === 'released',
     acceptedAt: acceptance === null ? null : acceptance.respondedAt,
+    declinedAt: decline === null ? null : decline.respondedAt,
     isCurrent,
     version: { number: version.number, releasedAt: version.releasedAt },
     terms: {
@@ -261,7 +265,23 @@ function readCandidateOffer(db: DatabaseSync, offerId: number, key: Buffer): Can
 }
 
 // AB#1234 (story: Candidate accepts the current offer version), criterion 1: the response types this story accepts.
-const RESPONSE_TYPES: readonly string[] = ['accept'];
+// AB#1234 (story: Candidate declines the offer with a reason), criterion 1: decline is accepted too.
+const RESPONSE_TYPES: readonly string[] = ['accept', 'decline'];
+
+// AB#1234 (story: Candidate declines the offer with a reason), criterion 1: the reason is 1 to 1000 characters after trimming.
+const DECLINE_REASON_MAX_LENGTH = 1000;
+
+// Returns the trimmed reason, or null when it is missing, blank, not text or longer than the limit.
+function readDeclineReason(raw: unknown): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const value = raw.trim();
+  if (value.length === 0 || Array.from(value).length > DECLINE_REASON_MAX_LENGTH) {
+    return null;
+  }
+  return value;
+}
 
 interface OfferStatusRow {
   status: string;
@@ -321,6 +341,56 @@ function recordAcceptance(
       candidate_name: candidateName,
       offer_id: String(offerId),
       offer_status: 'accepted',
+    },
+  });
+  return true;
+}
+
+// AB#1234 (story: Candidate declines the offer with a reason), criteria 1, 2 and 6: stores the decline with its reason, sets
+// the status to declined, writes the audit entry and queues the notification to hr_admin, all in the caller's transaction.
+// declined is final: the guarded UPDATE only matches a released offer whose version is still current. Returns false when
+// nothing was saved.
+function recordDecline(
+  db: DatabaseSync,
+  offerId: number,
+  versionNumber: number,
+  reason: string,
+  candidateName: string,
+  nowIso: string,
+): boolean {
+  const updated = db
+    .prepare(
+      `UPDATE offers SET status = 'declined', updated_at = ?
+       WHERE id = ? AND status = 'released'
+         AND EXISTS (SELECT 1 FROM offer_versions WHERE offer_versions.offer_id = offers.id
+           AND offer_versions.version_number = ? AND offer_versions.status = 'current')`,
+    )
+    .run(nowIso, offerId, versionNumber);
+  if (Number(updated.changes) !== 1) {
+    return false;
+  }
+  db.prepare(
+    `INSERT INTO offer_responses (offer_id, type, version_number, text, responded_at)
+     VALUES (?, 'decline', ?, ?, ?)`,
+  ).run(offerId, versionNumber, reason, nowIso);
+  addAuditEntry(db, {
+    entityType: 'offer',
+    entityId: offerId,
+    action: 'status_changed',
+    actor: 'candidate',
+    offerVersion: versionNumber,
+    before: { status: 'released' },
+    after: { status: 'declined', version: versionNumber },
+  });
+  queueNotification(db, {
+    recipientType: 'staff_role',
+    recipientValue: 'hr_admin',
+    event: 'offer_declined',
+    subject: `${candidateName} declined offer version ${versionNumber}`,
+    fields: {
+      candidate_name: candidateName,
+      offer_id: String(offerId),
+      offer_status: 'declined',
     },
   });
   return true;
@@ -413,9 +483,16 @@ export function registerCandidateRoutes(
       errors.versionNumber = 'Version number must be a positive whole number';
     }
     // AB#1234, criterion 2: the acceptance needs an explicit confirmation; anything other than true is refused.
-    if (fields.confirmed !== true) {
+    // AB#1234 (story: Candidate declines the offer with a reason), criterion 2: a decline needs a reason instead.
+    if (fields.type !== 'decline' && fields.confirmed !== true) {
       errors.confirmed = 'Tick the box to confirm that you accept this version';
     }
+    // AB#1234 (story: Candidate declines the offer with a reason), criterion 2: 400 with errors.text when the reason is invalid.
+    const reason = fields.type === 'decline' ? readDeclineReason(fields.text) : null;
+    if (fields.type === 'decline' && reason === null) {
+      errors.text = `Enter a reason of 1 to ${DECLINE_REASON_MAX_LENGTH} characters`;
+    }
+    const responseType = fields.type === 'decline' ? 'decline' : 'accept';
     if (versionNumber === null || Object.keys(errors).length > 0) {
       res.status(400).json({ error: 'VALIDATION', errors });
       return;
@@ -444,7 +521,13 @@ export function registerCandidateRoutes(
     let saved: boolean;
     try {
       // AB#1234, criteria 2 and 5: one transaction for the response, status, audit entry and notification.
-      saved = runInTransaction(db, () => recordAcceptance(db, candidate.offerId, versionNumber, candidateName, nowIso));
+      saved = runInTransaction(db, () => {
+        if (responseType === 'accept') {
+          return recordAcceptance(db, candidate.offerId, versionNumber, candidateName, nowIso);
+        }
+        // AB#1234 (story: Candidate declines the offer with a reason), criteria 1 and 5: reason is set when type is decline.
+        return reason !== null && recordDecline(db, candidate.offerId, versionNumber, reason, candidateName, nowIso);
+      });
     } catch (err) {
       console.error('Offer acceptance failed and was rolled back:', err);
       res.status(500).json({ error: 'INTERNAL' });

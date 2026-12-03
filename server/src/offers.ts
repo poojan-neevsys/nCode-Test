@@ -21,6 +21,7 @@ import {
   listOfferVersions,
   readInvitationStatus,
   readLatestAcceptance,
+  readLatestDecline,
   readOfferVersion,
   type InvitationSettings,
 } from './releases';
@@ -710,6 +711,8 @@ export function registerOfferRoutes(
       compensation: readCompensation(row, compensationKey),
       invitationStatus: readInvitationStatus(db, row.id),
       candidateResponse: readLatestAcceptance(db, row.id),
+      // AB#1234 (story: Candidate declines the offer with a reason), criterion 6: the candidate's latest decline, or null.
+      candidateDecline: readLatestDecline(db, row.id),
     });
   });
 
@@ -860,6 +863,12 @@ export function registerOfferRoutes(
     const action: unknown = body.action;
     if (!isOfferAction(action)) {
       res.status(400).json({ error: 'UNKNOWN_ACTION' });
+      return;
+    }
+    // AB#1234 (story: Candidate declines the offer with a reason), criterion 4: a declined offer is final, so any action
+    // gets 409 before the role check and nothing changes.
+    if (existing.status === 'declined') {
+      res.status(409).json({ error: 'NOT_ALLOWED', status: existing.status });
       return;
     }
     const rule = ACTION_RULES[action];
@@ -1109,6 +1118,11 @@ export function registerOfferRoutes(
     const existing = id === null ? undefined : findOffer(db, id);
     if (id === null || !existing) {
       res.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    // AB#1234 (story: Candidate declines the offer with a reason), criterion 4: a declined offer gets no new invitation.
+    if (existing.status === 'declined') {
+      res.status(409).json({ error: 'NOT_ALLOWED', status: existing.status });
       return;
     }
     if (existing.current_version === null) {

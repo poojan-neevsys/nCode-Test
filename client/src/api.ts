@@ -92,6 +92,8 @@ export interface Offer {
   invitationStatus?: InvitationStatus | null;
   // AB#1234 (story: Candidate accepts the current offer version), criterion 6: null until the candidate accepts.
   candidateResponse?: CandidateResponseSummary | null;
+  // AB#1234 (story: Candidate declines the offer with a reason), criterion 6: null until the candidate declines.
+  candidateDecline?: CandidateDeclineSummary | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -182,11 +184,21 @@ export interface CandidateOffer {
   letterText: string;
   // AB#1234 (story: Candidate accepts the current offer version), criterion 7: null until the candidate accepts.
   acceptedAt: string | null;
+  // AB#1234 (story: Candidate declines the offer with a reason), criterion 5: null until the candidate declines.
+  declinedAt: string | null;
 }
 
 // AB#1234 (story: Candidate accepts the current offer version), criterion 6: the candidate's latest accept response,
 // shown on /offers/:id. Null when the candidate has not accepted.
 export interface CandidateResponseSummary {
+  versionNumber: number;
+  text: string | null;
+  respondedAt: string;
+}
+
+// AB#1234 (story: Candidate declines the offer with a reason), criterion 6: the candidate's latest decline, shown on
+// /offers/:id with its reason, version and time. Null when the candidate has not declined.
+export interface CandidateDeclineSummary {
   versionNumber: number;
   text: string | null;
   respondedAt: string;

@@ -4,6 +4,7 @@ import express from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { checkDatabase } from './db';
 import { requireStaffRole } from './auth';
+import { listAuditEntries } from './audit';
 import { pagesForRole, type Role } from './permissions';
 
 export const CLIENT_DIST_DIR = path.resolve(__dirname, '..', '..', 'client', 'dist');
@@ -41,6 +42,22 @@ export function createApp({ db, clientDir = CLIENT_DIST_DIR }: AppOptions): expr
   registerStaffRoute(app, '/api/me', (_req, res) => {
     const role = res.locals.role as Role;
     res.status(200).json({ role, pages: pagesForRole(role) });
+  });
+
+  // AB#1234 (audit log story), criteria 3 and 5: entries for one entity, newest first. Only hr_admin sees
+  // the old and new field values; sys_admin gets the changed field names only.
+  registerStaffRoute(app, '/api/audit', (req, res) => {
+    const role = res.locals.role as Role;
+    const entityType = req.query.entityType;
+    const entityId = req.query.entityId;
+    if (typeof entityType !== 'string' || entityType.trim() === '' || typeof entityId !== 'string' || entityId.trim() === '') {
+      res.status(400).json({ error: 'BAD_REQUEST' });
+      return;
+    }
+    const entries = listAuditEntries(db, entityType.trim(), entityId.trim(), {
+      includeValues: role === 'hr_admin',
+    });
+    res.status(200).json({ entries });
   });
 
   // Unknown /api/ paths return a JSON 404 and never fall through to the client.

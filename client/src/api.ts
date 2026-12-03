@@ -47,3 +47,31 @@ export async function fetchMe(role: Role): Promise<Me> {
   }
   return (await res.json()) as Me;
 }
+
+// AB#1234 (audit log story), criterion 7: one audit entry. Values are only present for hr_admin.
+export interface AuditChange {
+  field: string;
+  oldValue?: unknown;
+  newValue?: unknown;
+}
+
+export interface AuditEntry {
+  id: number;
+  entityType: string;
+  entityId: string;
+  action: 'created' | 'updated';
+  actor: string;
+  occurredAt: string;
+  offerVersion: number | null;
+  changes: AuditChange[];
+}
+
+export async function fetchAuditEntries(role: Role, entityType: string, entityId: string): Promise<AuditEntry[]> {
+  const params = new URLSearchParams({ entityType, entityId });
+  const res = await apiFetch(`/api/audit?${params.toString()}`, role);
+  if (!res.ok) {
+    throw new Error(`GET /api/audit failed with status ${res.status}`);
+  }
+  const body = (await res.json()) as { entries: AuditEntry[] };
+  return body.entries;
+}

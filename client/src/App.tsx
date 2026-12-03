@@ -1,11 +1,26 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { ROLES, fetchMe, getStoredRole, isRole, storeRole, type Me, type Role } from './api';
+import { AuditList, AuditPage } from './AuditLog';
 
 const PAGE_LABELS: Record<string, string> = {
   '/': 'Home',
+  '/audit': 'Audit log',
 };
 
 type LoadState = 'loading' | 'ready' | 'error';
+
+// AB#1234 (audit log story), criterion 7: returns the decoded offer id for /offers/:id, otherwise null.
+function offerIdFromPath(path: string): string | null {
+  const match = /^\/offers\/([^/]+)$/.exec(path);
+  if (!match) {
+    return null;
+  }
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+}
 
 export default function App() {
   const [role, setRole] = useState<Role>(getStoredRole);
@@ -15,6 +30,9 @@ export default function App() {
   // AB#1234, criterion 6: candidate invitation pages use their own sign-in (story 12) and are not
   // covered by the staff page check.
   const isCandidatePath = path === '/invite' || path.startsWith('/invite/');
+  // AB#1234 (audit log story), criterion 7: hr_admin opens /offers/:id, which shows the offer's Audit section.
+  const offerId = offerIdFromPath(path);
+  const canViewOffer = offerId !== null && role === 'hr_admin';
 
   // AB#1234, criterion 5: the navigation is rebuilt from GET /api/me whenever the role changes.
   useEffect(() => {
@@ -83,7 +101,7 @@ export default function App() {
         {loadState === 'error' && (
           <p role="alert">Your access could not be loaded. Refresh the page to try again.</p>
         )}
-        {loadState === 'ready' && me && !isCandidatePath && !me.pages.includes(path) && (
+        {loadState === 'ready' && me && !isCandidatePath && !canViewOffer && !me.pages.includes(path) && (
           <section>
             <h1>You do not have access to this page</h1>
             <p>
@@ -97,6 +115,14 @@ export default function App() {
             <p>The project foundation is in place.</p>
           </section>
         )}
+        {loadState === 'ready' && me && canViewOffer && offerId !== null && (
+          <section>
+            <h1>Offer {offerId}</h1>
+            <h2>Audit</h2>
+            <AuditList role={role} entityId={offerId} />
+          </section>
+        )}
+        {loadState === 'ready' && me && me.pages.includes(path) && path === '/audit' && <AuditPage role={role} />}
       </main>
     </>
   );

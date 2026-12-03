@@ -48,6 +48,21 @@ export function applyMigrations(db: DatabaseSync, migrationsDir: string = MIGRAT
   return newlyApplied;
 }
 
+// AB#1234, criterion 3: runs one change and its audit write in a single transaction. When fn throws (for
+// example because addAuditEntry failed), the whole change is rolled back and the error is rethrown, so the
+// request fails with HTTP 500 and nothing is stored.
+export function withTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec('BEGIN');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
 // Simple connection check used by the health endpoint. Throws when the database cannot be read.
 export function checkDatabase(db: DatabaseSync): void {
   db.prepare('SELECT 1 AS ok').get();

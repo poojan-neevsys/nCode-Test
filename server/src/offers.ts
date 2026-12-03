@@ -20,6 +20,7 @@ import {
   INVITATION_SUBJECT,
   listOfferVersions,
   readInvitationStatus,
+  readLatestAcceptance,
   readOfferVersion,
   type InvitationSettings,
 } from './releases';
@@ -703,10 +704,12 @@ export function registerOfferRoutes(
     // hr_admin and approver only (sys_admin cannot reach this route). The list endpoint never includes it.
     // AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 8: the delivery status
     // of the latest invitation's email, or null before release.
+    // AB#1234 (story: Candidate accepts the current offer version), criterion 6: the candidate's latest accept response, or null.
     res.status(200).json({
       ...toOfferResponse(row),
       compensation: readCompensation(row, compensationKey),
       invitationStatus: readInvitationStatus(db, row.id),
+      candidateResponse: readLatestAcceptance(db, row.id),
     });
   });
 

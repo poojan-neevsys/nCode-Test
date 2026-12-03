@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
-import type express from 'express';
+import express from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { addAuditEntry } from './audit';
 import { runInTransaction } from './db';
-import { hashInvitationToken, readOfferVersion } from './releases';
+import { queueNotification } from './notifications';
+import { hashInvitationToken, readLatestAcceptance, readOfferVersion } from './releases';
 import { renderOfferVersionPdf } from './version-pdf';
 
 // AB#1234 (story: Candidate signs in securely from the invitation link).
@@ -203,6 +204,8 @@ export interface CandidateOfferResponse {
     currency: string | null;
   };
   letterText: string;
+  // AB#1234 (story: Candidate accepts the current offer version), criterion 7: the time of the candidate's acceptance, or null.
+  acceptedAt: string | null;
 }
 
 function parseVersionNumber(raw: string): number | null {
@@ -236,9 +239,11 @@ function readCandidateOffer(db: DatabaseSync, offerId: number, key: Buffer): Can
     return null;
   }
   const isCurrent = version.status === 'current';
+  const acceptance = readLatestAcceptance(db, offerId);
   return {
     status: offer.status,
     canRespond: isCurrent && offer.status === 'released',
+    acceptedAt: acceptance === null ? null : acceptance.respondedAt,
     isCurrent,
     version: { number: version.number, releasedAt: version.releasedAt },
     terms: {
@@ -253,6 +258,72 @@ function readCandidateOffer(db: DatabaseSync, offerId: number, key: Buffer): Can
     },
     letterText: version.letterText,
   };
+}
+
+// AB#1234 (story: Candidate accepts the current offer version), criterion 1: the response types this story accepts.
+const RESPONSE_TYPES: readonly string[] = ['accept'];
+
+interface OfferStatusRow {
+  status: string;
+  first_name: string;
+  last_name: string;
+}
+
+// AB#1234 (story: Candidate accepts the current offer version), criteria 3 and 4: the number of the current version, or null.
+function currentVersionNumber(db: DatabaseSync, offerId: number): number | null {
+  const row = db
+    .prepare("SELECT version_number FROM offer_versions WHERE offer_id = ? AND status = 'current'")
+    .get(offerId) as unknown as { version_number: number } | undefined;
+  return row ? row.version_number : null;
+}
+
+// AB#1234 (story: Candidate accepts the current offer version), criteria 2, 5 and 6: stores the acceptance, sets the
+// status to accepted, writes the audit entry and queues the notification to hr_admin, all in the caller's transaction.
+// The guarded UPDATE only matches a released offer whose version is still current, so of two concurrent acceptances
+// exactly one is saved. Returns false when nothing was saved.
+function recordAcceptance(
+  db: DatabaseSync,
+  offerId: number,
+  versionNumber: number,
+  candidateName: string,
+  nowIso: string,
+): boolean {
+  const updated = db
+    .prepare(
+      `UPDATE offers SET status = 'accepted', updated_at = ?
+       WHERE id = ? AND status = 'released'
+         AND EXISTS (SELECT 1 FROM offer_versions WHERE offer_versions.offer_id = offers.id
+           AND offer_versions.version_number = ? AND offer_versions.status = 'current')`,
+    )
+    .run(nowIso, offerId, versionNumber);
+  if (Number(updated.changes) !== 1) {
+    return false;
+  }
+  db.prepare(
+    `INSERT INTO offer_responses (offer_id, type, version_number, text, responded_at)
+     VALUES (?, 'accept', ?, NULL, ?)`,
+  ).run(offerId, versionNumber, nowIso);
+  addAuditEntry(db, {
+    entityType: 'offer',
+    entityId: offerId,
+    action: 'status_changed',
+    actor: 'candidate',
+    offerVersion: versionNumber,
+    before: { status: 'released' },
+    after: { status: 'accepted', version: versionNumber },
+  });
+  queueNotification(db, {
+    recipientType: 'staff_role',
+    recipientValue: 'hr_admin',
+    event: 'offer_accepted',
+    subject: `${candidateName} accepted offer version ${versionNumber}`,
+    fields: {
+      candidate_name: candidateName,
+      offer_id: String(offerId),
+      offer_status: 'accepted',
+    },
+  });
+  return true;
 }
 
 export function registerCandidateRoutes(
@@ -321,6 +392,80 @@ export function registerCandidateRoutes(
       console.error('Candidate offer version PDF failed:', err);
       res.status(500).json({ error: 'INTERNAL' });
     }
+  });
+
+  // AB#1234 (story: Candidate accepts the current offer version), criteria 1 to 5: the candidate's accept response for the
+  // offer. The body must confirm the acceptance and name the version. Checks run in this order: body (400), version
+  // (409 STALE_VERSION, before the status check), status (409 NOT_ACTIONABLE). A success returns the offer (200).
+  app.post('/api/candidate/offer/response', express.json(), (req, res) => {
+    const candidate = res.locals.candidate as CandidateLocals;
+    const body: unknown = req.body;
+    const fields: Record<string, unknown> =
+      typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+    const rawVersion = fields.versionNumber;
+    const versionNumber =
+      typeof rawVersion === 'number' && Number.isSafeInteger(rawVersion) && rawVersion > 0 ? rawVersion : null;
+    const errors: Record<string, string> = {};
+    if (!RESPONSE_TYPES.includes(fields.type as string)) {
+      errors.type = 'Choose a valid response';
+    }
+    if (versionNumber === null) {
+      errors.versionNumber = 'Version number must be a positive whole number';
+    }
+    // AB#1234, criterion 2: the acceptance needs an explicit confirmation; anything other than true is refused.
+    if (fields.confirmed !== true) {
+      errors.confirmed = 'Tick the box to confirm that you accept this version';
+    }
+    if (versionNumber === null || Object.keys(errors).length > 0) {
+      res.status(400).json({ error: 'VALIDATION', errors });
+      return;
+    }
+
+    const offer = db
+      .prepare('SELECT status, first_name, last_name FROM offers WHERE id = ?')
+      .get(candidate.offerId) as unknown as OfferStatusRow | undefined;
+    if (!offer) {
+      res.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    // AB#1234, criterion 4: the version check runs before the status check.
+    const current = currentVersionNumber(db, candidate.offerId);
+    if (current !== versionNumber) {
+      res.status(409).json({ error: 'STALE_VERSION', currentVersion: current });
+      return;
+    }
+    if (offer.status !== 'released') {
+      res.status(409).json({ error: 'NOT_ACTIONABLE' });
+      return;
+    }
+
+    const candidateName = `${offer.first_name} ${offer.last_name}`.trim();
+    const nowIso = new Date().toISOString();
+    let saved: boolean;
+    try {
+      // AB#1234, criteria 2 and 5: one transaction for the response, status, audit entry and notification.
+      saved = runInTransaction(db, () => recordAcceptance(db, candidate.offerId, versionNumber, candidateName, nowIso));
+    } catch (err) {
+      console.error('Offer acceptance failed and was rolled back:', err);
+      res.status(500).json({ error: 'INTERNAL' });
+      return;
+    }
+    if (!saved) {
+      // Another request changed the offer or the version after the checks above.
+      const latest = currentVersionNumber(db, candidate.offerId);
+      if (latest !== versionNumber) {
+        res.status(409).json({ error: 'STALE_VERSION', currentVersion: latest });
+        return;
+      }
+      res.status(409).json({ error: 'NOT_ACTIONABLE' });
+      return;
+    }
+    const view = readCandidateOffer(db, candidate.offerId, compensationKey);
+    if (!view) {
+      res.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    res.status(200).json(view);
   });
 
   // AB#1234 (story: Candidate signs in securely from the invitation link), criterion 6: the session is deleted and the

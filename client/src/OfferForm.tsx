@@ -3,6 +3,7 @@ import {
   apiFetch,
   readJson,
   sendJson,
+  type CandidateResponseSummary,
   type Compensation,
   type InvitationStatus,
   type Manager,
@@ -358,6 +359,8 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
   // number and the latest invitation's delivery status, both null before release.
   const [currentVersion, setCurrentVersion] = useState<number | null>(null);
   const [invitationStatus, setInvitationStatus] = useState<InvitationStatus | null>(null);
+  // AB#1234 (story: Candidate accepts the current offer version), criterion 6: the candidate's acceptance, or null.
+  const [candidateResponse, setCandidateResponse] = useState<CandidateResponseSummary | null>(null);
   const [loadState, setLoadState] = useState<LoadState>(isNew ? 'ready' : 'loading');
   const [requisition, setRequisition] = useState<RequisitionSummary | null>(null);
   // AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 6: from GET /api/offers/:id.
@@ -466,6 +469,7 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
         setReviewComment(offer.reviewComment ?? null);
         setCurrentVersion(offer.currentVersion ?? null);
         setInvitationStatus(offer.invitationStatus ?? null);
+        setCandidateResponse(offer.candidateResponse ?? null);
         setSavedDraft(draftKey(toFormValues(offer), offer.requisition, stored));
         setLoadState('ready');
       })
@@ -620,6 +624,13 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
       </p>
       <h1>{isNew ? 'New offer' : `Offer ${offerId}`}</h1>
       {!isNew && offerStatus && <p>Status: {offerStatus}</p>}
+      {/* AB#1234 (story: Candidate accepts the current offer version), criterion 6: the candidate's acceptance with its version and time. */}
+      {candidateResponse && (
+        <p>
+          The candidate accepted version {candidateResponse.versionNumber} on{' '}
+          {new Date(candidateResponse.respondedAt).toLocaleString()}.
+        </p>
+      )}
       {!canEdit && <p>{readOnlyMessage}</p>}
 
       {/* AB#1234 (story: Submit an offer for approval, then approve it or request changes), criteria 1 to 4 and 7: the

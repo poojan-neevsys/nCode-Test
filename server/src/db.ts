@@ -48,6 +48,20 @@ export function applyMigrations(db: DatabaseSync, migrationsDir: string = MIGRAT
   return newlyApplied;
 }
 
+// Audit log story, criterion 2 and 3: runs fn in one transaction. Any error rolls back every write made by fn
+// and is rethrown, so an offer change and its audit entry are stored together or not at all.
+export function runInTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec('BEGIN');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
 // Simple connection check used by the health endpoint. Throws when the database cannot be read.
 export function checkDatabase(db: DatabaseSync): void {
   db.prepare('SELECT 1 AS ok').get();

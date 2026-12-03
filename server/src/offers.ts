@@ -1,6 +1,9 @@
 import type express from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { registerStaffRoute } from './auth';
+import { addAuditEntry, type AuditState } from './audit';
+import { runInTransaction } from './db';
+import type { Role } from './permissions';
 
 // AB#1234 (story: HR Admin creates and saves a draft offer).
 
@@ -257,6 +260,29 @@ function nextTimestamp(previous: string): string {
   return new Date(Number.isNaN(previousMs) || nowMs > previousMs ? nowMs : previousMs + 1).toISOString();
 }
 
+// Audit log story, criterion 2: the audited fields of an offer, named as in the API.
+function offerSnapshot(input: OfferInput): AuditState {
+  return {
+    firstName: input.firstName,
+    lastName: input.lastName,
+    email: input.email,
+    phone: input.phone,
+    joiningDate: input.joiningDate,
+    managerId: input.managerId,
+  };
+}
+
+function rowSnapshot(row: OfferRow): AuditState {
+  return {
+    firstName: row.first_name,
+    lastName: row.last_name,
+    email: row.email,
+    phone: row.phone,
+    joiningDate: row.joining_date,
+    managerId: row.manager_id,
+  };
+}
+
 function toOfferResponse(row: OfferRow) {
   return {
     id: row.id,
@@ -303,13 +329,34 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync): voi
       return;
     }
     const now = new Date().toISOString();
-    const result = db
-      .prepare(
-        `INSERT INTO offers (status, first_name, last_name, email, phone, joining_date, manager_id, created_at, updated_at)
-         VALUES ('draft', ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(input.firstName, input.lastName, input.email, input.phone, input.joiningDate, input.managerId, now, now);
-    const id = Number(result.lastInsertRowid);
+    let id: number;
+    try {
+      // AB#1234 audit log story, criterion 2: the new offer and its audit entry are stored in one transaction.
+      id = runInTransaction(db, () => {
+        const result = db
+          .prepare(
+            `INSERT INTO offers (status, first_name, last_name, email, phone, joining_date, manager_id, created_at, updated_at)
+             VALUES ('draft', ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(input.firstName, input.lastName, input.email, input.phone, input.joiningDate, input.managerId, now, now);
+        const newId = Number(result.lastInsertRowid);
+        addAuditEntry(db, {
+          entityType: 'offer',
+          entityId: newId,
+          action: 'created',
+          actor: res.locals.role as Role,
+          offerVersion: null,
+          before: null,
+          after: offerSnapshot(input),
+        });
+        return newId;
+      });
+    } catch (err) {
+      // Audit log story, criterion 3: a failed audit write rolls the offer change back and returns 500.
+      console.error('Offer create failed and was rolled back:', err);
+      res.status(500).json({ error: 'INTERNAL' });
+      return;
+    }
     const row = findOffer(db, id) as OfferRow;
     res.status(201).json({ ...toOfferResponse(row), warnings: findDuplicateWarnings(db, row.email, id) });
   });
@@ -331,20 +378,41 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync): voi
       res.status(400).json({ error: 'VALIDATION', errors });
       return;
     }
-    db.prepare(
-      `UPDATE offers
-       SET first_name = ?, last_name = ?, email = ?, phone = ?, joining_date = ?, manager_id = ?, updated_at = ?
-       WHERE id = ?`,
-    ).run(
-      input.firstName,
-      input.lastName,
-      input.email,
-      input.phone,
-      input.joiningDate,
-      input.managerId,
-      nextTimestamp(existing.updated_at),
-      id,
-    );
+    const updatedAt = nextTimestamp(existing.updated_at);
+    try {
+      // AB#1234 audit log story, criterion 2: the update and its audit entry are stored in one transaction.
+      runInTransaction(db, () => {
+        db.prepare(
+          `UPDATE offers
+           SET first_name = ?, last_name = ?, email = ?, phone = ?, joining_date = ?, manager_id = ?, updated_at = ?
+           WHERE id = ?`,
+        ).run(
+          input.firstName,
+          input.lastName,
+          input.email,
+          input.phone,
+          input.joiningDate,
+          input.managerId,
+          updatedAt,
+          id,
+        );
+        // Audit log story, criterion 4: a save that changes no field writes no audit entry.
+        addAuditEntry(db, {
+          entityType: 'offer',
+          entityId: id,
+          action: 'updated',
+          actor: res.locals.role as Role,
+          offerVersion: null,
+          before: rowSnapshot(existing),
+          after: offerSnapshot(input),
+        });
+      });
+    } catch (err) {
+      // Audit log story, criterion 3: a failed audit write rolls the offer change back and returns 500.
+      console.error('Offer save failed and was rolled back:', err);
+      res.status(500).json({ error: 'INTERNAL' });
+      return;
+    }
     const row = findOffer(db, id) as OfferRow;
     res.status(200).json({ ...toOfferResponse(row), warnings: findDuplicateWarnings(db, row.email, id) });
   });

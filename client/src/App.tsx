@@ -2,11 +2,13 @@ import { useEffect, useState, type ChangeEvent } from 'react';
 import { ROLES, fetchMe, getStoredRole, isRole, storeRole, type Me, type Role } from './api';
 import { OfferForm } from './OfferForm';
 import { OffersListPage } from './OffersListPage';
+import { AuditPage } from './AuditPage';
 
 const PAGE_LABELS: Record<string, string> = {
   '/': 'Home',
   '/offers': 'Offers',
   '/offers/new': 'New offer',
+  '/audit': 'Audit log',
 };
 
 type LoadState = 'loading' | 'ready' | 'error';
@@ -92,6 +94,10 @@ export default function App() {
     }
     if (path === '/offers') {
       return <OffersListPage role={role} canCreate={current.pages.includes('/offers/new')} />;
+    }
+    // AB#1234 audit log story, criterion 7: the audit lookup page is shown only when /api/me lists it.
+    if (path === '/audit') {
+      return <AuditPage role={role} />;
     }
     if (path === '/offers/new') {
       return <OfferForm key="new-offer" role={role} offerId={null} navigate={navigate} />;

@@ -55,6 +55,14 @@ export interface Manager {
   email: string;
 }
 
+// AB#1234 (story: Link an offer to an open job requisition), criteria 2 and 4: requisition shape returned by the server.
+export interface RequisitionSummary {
+  id: number;
+  number: string;
+  jobTitle: string;
+  department: string;
+}
+
 export interface Offer {
   id: number;
   status: string;
@@ -64,6 +72,8 @@ export interface Offer {
   phone: string | null;
   joiningDate: string | null;
   managerId: number | null;
+  requisitionId: number | null;
+  requisition: RequisitionSummary | null;
   createdAt: string;
   updatedAt: string;
 }

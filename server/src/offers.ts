@@ -16,6 +16,10 @@ type OfferRow = {
   phone: string | null;
   joining_date: string | null;
   manager_id: number | null;
+  requisition_id: number | null;
+  requisition_number: string | null;
+  requisition_job_title: string | null;
+  requisition_department: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -31,12 +35,23 @@ type OfferInput = {
   phone: string | null;
   joiningDate: string | null;
   managerId: number | null;
+  requisitionId: number | null;
 };
 
 // AB#1234, criterion 3 (assumed field formats, DR-001 open).
 const NAME_MAX_LENGTH = 100;
 const EMAIL_MAX_LENGTH = 254;
 const MANAGER_MESSAGE = 'Choose a manager from the list';
+// AB#1234 (story: Link an offer to an open job requisition), criterion 5.
+const REQUISITION_MESSAGE = 'Choose an open requisition from the list';
+
+// Every offer read joins the linked requisition so the response can show its number, job title and department.
+const OFFER_SELECT = `SELECT offers.*,
+    requisitions.number AS requisition_number,
+    requisitions.job_title AS requisition_job_title,
+    requisitions.department AS requisition_department
+  FROM offers
+  LEFT JOIN requisitions ON requisitions.id = offers.requisition_id`;
 
 function ok<T>(value: T): FieldResult<T> {
   return { ok: true, value };
@@ -177,6 +192,31 @@ function readManager(raw: unknown, db: DatabaseSync): FieldResult<number | null>
   return manager ? ok<number | null>(id) : fail<number | null>(MANAGER_MESSAGE);
 }
 
+// AB#1234 (story: Link an offer to an open job requisition), criteria 4 and 5: null or blank removes the link.
+// Any other value must be the id of an existing requisition whose status is open. Otherwise nothing is stored.
+function readRequisition(raw: unknown, db: DatabaseSync): FieldResult<number | null> {
+  if (raw === undefined || raw === null) {
+    return ok(null);
+  }
+  let id: number;
+  if (typeof raw === 'number') {
+    id = raw;
+  } else if (typeof raw === 'string') {
+    const text = raw.trim();
+    if (text.length === 0) {
+      return ok(null);
+    }
+    id = /^\d+$/.test(text) ? Number(text) : NaN;
+  } else {
+    return fail(REQUISITION_MESSAGE);
+  }
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    return fail(REQUISITION_MESSAGE);
+  }
+  const requisition = db.prepare("SELECT id FROM requisitions WHERE id = ? AND status = 'open'").get(id);
+  return requisition ? ok<number | null>(id) : fail<number | null>(REQUISITION_MESSAGE);
+}
+
 // AB#1234, criteria 2 and 4: on create every field is read from the body. On save, a field missing
 // from the body keeps its stored value. Errors are keyed by field name.
 function resolveOffer(
@@ -193,6 +233,11 @@ function resolveOffer(
   const phone = readPhone(pick('phone', existing?.phone ?? null));
   const joiningDate = readJoiningDate(pick('joiningDate', existing?.joining_date ?? null), localDateString());
   const managerId = readManager(pick('managerId', existing?.manager_id ?? null), db);
+  // AB#1234 (story: Link an offer to an open job requisition), criteria 4 and 5: a link already stored is kept
+  // when the body does not send requisitionId, so existing drafts stay valid even if the requisition closed later.
+  const requisitionId = has('requisitionId')
+    ? readRequisition(body.requisitionId, db)
+    : ok<number | null>(existing?.requisition_id ?? null);
 
   const errors: FieldErrors = {};
   if (!firstName.ok) errors.firstName = firstName.message;
@@ -201,8 +246,17 @@ function resolveOffer(
   if (!phone.ok) errors.phone = phone.message;
   if (!joiningDate.ok) errors.joiningDate = joiningDate.message;
   if (!managerId.ok) errors.managerId = managerId.message;
+  if (!requisitionId.ok) errors.requisitionId = requisitionId.message;
 
-  if (!firstName.ok || !lastName.ok || !email.ok || !phone.ok || !joiningDate.ok || !managerId.ok) {
+  if (
+    !firstName.ok ||
+    !lastName.ok ||
+    !email.ok ||
+    !phone.ok ||
+    !joiningDate.ok ||
+    !managerId.ok ||
+    !requisitionId.ok
+  ) {
     return { errors };
   }
   return {
@@ -214,6 +268,7 @@ function resolveOffer(
       phone: phone.value,
       joiningDate: joiningDate.value,
       managerId: managerId.value,
+      requisitionId: requisitionId.value,
     },
   };
 }
@@ -232,7 +287,7 @@ function parseOfferId(raw: unknown): number | null {
 }
 
 function findOffer(db: DatabaseSync, id: number): OfferRow | undefined {
-  return db.prepare('SELECT * FROM offers WHERE id = ?').get(id) as OfferRow | undefined;
+  return db.prepare(`${OFFER_SELECT} WHERE offers.id = ?`).get(id) as OfferRow | undefined;
 }
 
 // AB#1234, criterion 6: emails are compared after Unicode NFC normalization and full Unicode lowercasing
@@ -261,6 +316,7 @@ function nextTimestamp(previous: string): string {
 }
 
 // Audit log story, criterion 2: the audited fields of an offer, named as in the API.
+// AB#1234 (story: Link an offer to an open job requisition), criterion 7: requisitionId is audited like the other fields.
 function offerSnapshot(input: OfferInput): AuditState {
   return {
     firstName: input.firstName,
@@ -269,6 +325,7 @@ function offerSnapshot(input: OfferInput): AuditState {
     phone: input.phone,
     joiningDate: input.joiningDate,
     managerId: input.managerId,
+    requisitionId: input.requisitionId,
   };
 }
 
@@ -280,6 +337,7 @@ function rowSnapshot(row: OfferRow): AuditState {
     phone: row.phone,
     joiningDate: row.joining_date,
     managerId: row.manager_id,
+    requisitionId: row.requisition_id,
   };
 }
 
@@ -293,6 +351,17 @@ function toOfferResponse(row: OfferRow) {
     phone: row.phone,
     joiningDate: row.joining_date,
     managerId: row.manager_id,
+    requisitionId: row.requisition_id,
+    // AB#1234 (story: Link an offer to an open job requisition), criterion 4: null when no requisition is linked.
+    requisition:
+      row.requisition_id === null
+        ? null
+        : {
+            id: row.requisition_id,
+            number: row.requisition_number,
+            jobTitle: row.requisition_job_title,
+            department: row.requisition_department,
+          },
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -307,7 +376,7 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync): voi
 
   // AB#1234, criterion 5: most recently updated first.
   registerStaffRoute(app, 'GET', '/api/offers', (_req, res) => {
-    const rows = db.prepare('SELECT * FROM offers ORDER BY updated_at DESC, id DESC').all() as OfferRow[];
+    const rows = db.prepare(`${OFFER_SELECT} ORDER BY offers.updated_at DESC, offers.id DESC`).all() as unknown as OfferRow[];
     res.status(200).json({ items: rows.map(toOfferResponse) });
   });
 
@@ -335,10 +404,20 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync): voi
       id = runInTransaction(db, () => {
         const result = db
           .prepare(
-            `INSERT INTO offers (status, first_name, last_name, email, phone, joining_date, manager_id, created_at, updated_at)
-             VALUES ('draft', ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO offers (status, first_name, last_name, email, phone, joining_date, manager_id, requisition_id, created_at, updated_at)
+             VALUES ('draft', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(input.firstName, input.lastName, input.email, input.phone, input.joiningDate, input.managerId, now, now);
+          .run(
+            input.firstName,
+            input.lastName,
+            input.email,
+            input.phone,
+            input.joiningDate,
+            input.managerId,
+            input.requisitionId,
+            now,
+            now,
+          );
         const newId = Number(result.lastInsertRowid);
         addAuditEntry(db, {
           entityType: 'offer',
@@ -384,7 +463,7 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync): voi
       runInTransaction(db, () => {
         db.prepare(
           `UPDATE offers
-           SET first_name = ?, last_name = ?, email = ?, phone = ?, joining_date = ?, manager_id = ?, updated_at = ?
+           SET first_name = ?, last_name = ?, email = ?, phone = ?, joining_date = ?, manager_id = ?, requisition_id = ?, updated_at = ?
            WHERE id = ?`,
         ).run(
           input.firstName,
@@ -393,6 +472,7 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync): voi
           input.phone,
           input.joiningDate,
           input.managerId,
+          input.requisitionId,
           updatedAt,
           id,
         );

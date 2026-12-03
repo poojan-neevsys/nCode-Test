@@ -5,6 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { checkDatabase } from './db';
 import { registerStaffRoute } from './auth';
 import { registerOfferRoutes } from './offers';
+import { registerRequisitionRoutes } from './requisitions';
 import { pagesForRole, type Role } from './permissions';
 import { listAuditEntries } from './audit';
 
@@ -79,6 +80,9 @@ export function createApp({ db, clientDir = CLIENT_DIST_DIR }: AppOptions): expr
 
   // AB#1234, criteria 2 to 9: offers and managers. Unregistered /api paths still fall through to the JSON 404.
   registerOfferRoutes(app, db);
+
+  // AB#1234 (story: Link an offer to an open job requisition), criterion 2: requisition search for the offer form.
+  registerRequisitionRoutes(app, db);
 
   // Unknown /api/ paths return a JSON 404 and never fall through to the client.
   app.use('/api', (_req, res) => {

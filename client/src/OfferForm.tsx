@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
 import {
   apiFetch,
   readJson,
@@ -7,14 +7,23 @@ import {
   type Offer,
   type OfferErrorBody,
   type OfferWarning,
+  type RequisitionSummary,
   type Role,
   type SavedOffer,
 } from './api';
 import { AuditLog } from './AuditLog';
 
 // AB#1234, criteria 2 to 8: the offer form for /offers/new (create) and /offers/:id (view and save a draft).
-type FieldName = 'firstName' | 'lastName' | 'email' | 'phone' | 'joiningDate' | 'managerId';
-const FIELD_ORDER: FieldName[] = ['firstName', 'lastName', 'email', 'phone', 'joiningDate', 'managerId'];
+type FieldName = 'firstName' | 'lastName' | 'email' | 'phone' | 'joiningDate' | 'managerId' | 'requisitionId';
+const FIELD_ORDER: FieldName[] = [
+  'firstName',
+  'lastName',
+  'email',
+  'phone',
+  'joiningDate',
+  'managerId',
+  'requisitionId',
+];
 
 interface FormValues {
   firstName: string;
@@ -53,7 +62,7 @@ function toFormValues(offer: Offer): FormValues {
   };
 }
 
-function toRequestBody(values: FormValues) {
+function toRequestBody(values: FormValues, requisition: RequisitionSummary | null) {
   return {
     firstName: values.firstName,
     lastName: values.lastName,
@@ -61,6 +70,8 @@ function toRequestBody(values: FormValues) {
     phone: values.phone,
     joiningDate: values.joiningDate,
     managerId: values.managerId === '' ? null : Number(values.managerId),
+    // AB#1234 (story: Link an offer to an open job requisition), criterion 4: null removes the link.
+    requisitionId: requisition === null ? null : requisition.id,
   };
 }
 
@@ -124,6 +135,189 @@ function TextField({
   );
 }
 
+interface RequisitionPickerProps {
+  id: string;
+  role: Role;
+  value: RequisitionSummary | null;
+  error?: string;
+  disabled: boolean;
+  onChange: (value: RequisitionSummary | null) => void;
+}
+
+interface RequisitionSearch {
+  text: string;
+  items: RequisitionSummary[];
+  failed: boolean;
+}
+
+const MIN_REQUISITION_SEARCH_LENGTH = 2;
+
+// AB#1234 (story: Link an offer to an open job requisition), criteria 3 and 6: after 2 characters the open
+// requisitions that match are listed. Arrow keys and Enter choose an item, as well as the mouse.
+function RequisitionPicker({ id, role, value, error, disabled, onChange }: RequisitionPickerProps) {
+  const [query, setQuery] = useState('');
+  const [search, setSearch] = useState<RequisitionSearch | null>(null);
+  const [listOpen, setListOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listId = `${id}-listbox`;
+  const errorId = `${id}-error`;
+  const text = query.trim();
+  const searchable = text.length >= MIN_REQUISITION_SEARCH_LENGTH;
+  // Results are shown only for the text they were searched for.
+  const current = searchable && search !== null && search.text === text ? search : null;
+  const items = current?.items ?? [];
+  const panelOpen = !disabled && listOpen && current !== null;
+  const listVisible = panelOpen && items.length > 0;
+  const activeId = listVisible && activeIndex >= 0 ? `${id}-option-${activeIndex}` : undefined;
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (disabled || trimmed.length < MIN_REQUISITION_SEARCH_LENGTH) {
+      return;
+    }
+    let cancelled = false;
+    apiFetch(`/api/requisitions?query=${encodeURIComponent(trimmed)}`, role)
+      .then(async (res) => {
+        const data = res.ok ? await readJson<{ items: RequisitionSummary[] }>(res) : null;
+        if (!cancelled) {
+          setSearch({ text: trimmed, items: data?.items ?? [], failed: data === null });
+          setActiveIndex(-1);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSearch({ text: trimmed, items: [], failed: true });
+          setActiveIndex(-1);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [query, role, disabled]);
+
+  function handleChange(event: ChangeEvent<HTMLInputElement>) {
+    setQuery(event.target.value);
+    setListOpen(true);
+    setActiveIndex(-1);
+  }
+
+  function choose(requisition: RequisitionSummary) {
+    onChange(requisition);
+    setQuery('');
+    setListOpen(false);
+    setActiveIndex(-1);
+  }
+
+  function remove() {
+    onChange(null);
+    inputRef.current?.focus();
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'Escape') {
+      if (listOpen) {
+        event.preventDefault();
+        setListOpen(false);
+        setActiveIndex(-1);
+      }
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!listVisible) {
+        if (searchable) {
+          setListOpen(true);
+        }
+        return;
+      }
+      if (event.key === 'ArrowDown') {
+        setActiveIndex((index) => (index + 1) % items.length);
+      } else {
+        setActiveIndex((index) => (index <= 0 ? items.length - 1 : index - 1));
+      }
+      return;
+    }
+    if (event.key === 'Enter' && listVisible) {
+      // While the list is showing, Enter chooses an item and never submits the form.
+      event.preventDefault();
+      const chosen = activeIndex >= 0 ? items[activeIndex] : undefined;
+      if (chosen) {
+        choose(chosen);
+      }
+    }
+  }
+
+  let statusText = '';
+  if (panelOpen && current) {
+    if (current.failed) {
+      statusText = 'The requisition search failed. Try again.';
+    } else if (items.length === 0) {
+      statusText = `No open requisition matches '${text}'`;
+    } else {
+      statusText = `${items.length} open ${items.length === 1 ? 'requisition' : 'requisitions'} found. Use the arrow keys to choose one.`;
+    }
+  }
+
+  return (
+    <div>
+      <label htmlFor={id}>Job requisition (type at least 2 characters to search)</label>
+      <br />
+      <input
+        ref={inputRef}
+        id={id}
+        type="text"
+        role="combobox"
+        autoComplete="off"
+        value={query}
+        disabled={disabled}
+        aria-autocomplete="list"
+        aria-expanded={listVisible}
+        aria-controls={listVisible ? listId : undefined}
+        aria-activedescendant={activeId}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? errorId : undefined}
+        onChange={handleChange}
+        onKeyDown={handleKeyDown}
+        onBlur={() => setListOpen(false)}
+      />
+      <p role="status">{statusText}</p>
+      {listVisible && (
+        <ul id={listId} role="listbox" aria-label="Matching open requisitions">
+          {items.map((item, index) => (
+            <li
+              key={item.id}
+              id={`${id}-option-${index}`}
+              role="option"
+              aria-selected={index === activeIndex}
+              onMouseDown={(event) => event.preventDefault() /* keeps focus in the input on click */}
+              onClick={() => choose(item)}
+            >
+              {item.number}: {item.jobTitle}, {item.department}
+            </li>
+          ))}
+        </ul>
+      )}
+      {value ? (
+        <p>
+          Linked requisition: <strong>{value.number}</strong>, {value.jobTitle}, {value.department}
+          {!disabled && (
+            <>
+              {' '}
+              <button type="button" onClick={remove}>
+                Remove requisition
+              </button>
+            </>
+          )}
+        </p>
+      ) : (
+        <p>No requisition linked.</p>
+      )}
+      {error && <p id={errorId}>{error}</p>}
+    </div>
+  );
+}
+
 export interface OfferFormProps {
   role: Role;
   offerId: number | null;
@@ -135,6 +329,7 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
   const [values, setValues] = useState<FormValues>(EMPTY_VALUES);
   const [offerStatus, setOfferStatus] = useState<string | null>(null);
   const [loadState, setLoadState] = useState<LoadState>(isNew ? 'ready' : 'loading');
+  const [requisition, setRequisition] = useState<RequisitionSummary | null>(null);
   const [managers, setManagers] = useState<Manager[]>([]);
   const [managersFailed, setManagersFailed] = useState(false);
   const [warnings, setWarnings] = useState<OfferWarning[]>(() => (isNew ? [] : warningsFromHistory()));
@@ -196,6 +391,7 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
           return;
         }
         setValues(toFormValues(offer));
+        setRequisition(offer.requisition);
         setOfferStatus(offer.status);
         setLoadState('ready');
       })
@@ -254,7 +450,7 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
     if (!canEdit || saving) {
       return;
     }
-    const body = toRequestBody(values);
+    const body = toRequestBody(values, requisition);
     setSaving(true);
     setFieldErrors({});
     setFormError('');
@@ -274,6 +470,7 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
           return;
         }
         setValues(toFormValues(saved));
+        setRequisition(saved.requisition);
         setOfferStatus(saved.status);
         setAuditVersion((version) => version + 1);
         setStatusMessage('Draft saved.');
@@ -414,6 +611,16 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
           {managersFailed && <p>The manager list could not be loaded.</p>}
           {fieldErrors.managerId && <p id={`${fieldId('managerId')}-error`}>{fieldErrors.managerId}</p>}
         </div>
+
+        {/* AB#1234 (story: Link an offer to an open job requisition), criteria 3 to 6: optional link while the offer is a draft. */}
+        <RequisitionPicker
+          id={fieldId('requisitionId')}
+          role={role}
+          value={requisition}
+          error={fieldErrors.requisitionId}
+          disabled={!canEdit}
+          onChange={setRequisition}
+        />
 
         <p>
           <button type="submit" disabled={!canEdit || saving}>

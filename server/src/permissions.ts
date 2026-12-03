@@ -33,6 +33,10 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, readonly Role[]>> = {
   'PUT /api/templates/:id': ['sys_admin'],
   // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 5: the letter for an offer.
   'GET /api/offers/:id/preview': ['hr_admin', 'approver'],
+  // Notifications story, criterion 7: sys_admin reads the notification list (no body).
+  'GET /api/notifications': ['sys_admin'],
+  // Notifications story, criterion 6: the dev mailbox is readable by every staff role outside production.
+  'GET /api/dev/mailbox': ROLES,
 };
 
 // Pages a role may open. "/" is always visible to every valid role.
@@ -46,6 +50,8 @@ export const PAGE_PERMISSIONS: ReadonlyArray<{ path: string; roles: readonly Rol
   { path: '/audit', roles: ['sys_admin'] },
   // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 8: sys_admin maintains templates.
   { path: '/templates', roles: ['sys_admin'] },
+  // Notifications story, criterion 8: sys_admin sees the notification list.
+  { path: '/notifications', roles: ['sys_admin'] },
 ];
 
 export function isRole(value: unknown): value is Role {

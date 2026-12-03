@@ -4,6 +4,7 @@ import { OfferForm } from './OfferForm';
 import { OffersListPage } from './OffersListPage';
 import { AuditPage } from './AuditPage';
 import { TemplatesPage } from './TemplatesPage';
+import { NotificationsPage } from './NotificationsPage';
 
 const PAGE_LABELS: Record<string, string> = {
   '/': 'Home',
@@ -11,6 +12,7 @@ const PAGE_LABELS: Record<string, string> = {
   '/offers/new': 'New offer',
   '/audit': 'Audit log',
   '/templates': 'Templates',
+  '/notifications': 'Notifications',
 };
 
 type LoadState = 'loading' | 'ready' | 'error';
@@ -104,6 +106,10 @@ export default function App() {
     // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 8: shown only when /api/me lists it.
     if (path === '/templates') {
       return <TemplatesPage role={role} />;
+    }
+    // Notifications story, criterion 8: shown only when /api/me lists it.
+    if (path === '/notifications') {
+      return <NotificationsPage role={role} />;
     }
     if (path === '/offers/new') {
       return <OfferForm key="new-offer" role={role} offerId={null} navigate={navigate} />;

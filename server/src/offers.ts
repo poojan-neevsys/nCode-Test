@@ -59,6 +59,10 @@ type OfferRow = {
   frozen: number;
   frozen_reason: string | null;
   frozen_at: string | null;
+  // AB#1234 (story: Revert an offer to draft for correction), criterion 1: the reason and time of the last revert, or null.
+  // Cleared by the next submit.
+  reverted_reason: string | null;
+  reverted_at: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -459,6 +463,9 @@ function toOfferResponse(row: OfferRow) {
     frozen: row.frozen === 1,
     frozenReason: row.frozen === 1 ? row.frozen_reason : null,
     frozenAt: row.frozen === 1 ? row.frozen_at : null,
+    // AB#1234 (story: Revert an offer to draft for correction), criterion 6: the reverted marker, null unless reverted.
+    revertedReason: row.reverted_reason,
+    revertedAt: row.reverted_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -575,6 +582,23 @@ function readFreezeReason(raw: unknown): string | null {
   }
   const value = raw.trim();
   if (value.length === 0 || Array.from(value).length > FREEZE_REASON_MAX_LENGTH) {
+    return null;
+  }
+  return value;
+}
+
+// AB#1234 (story: Revert an offer to draft for correction), criterion 1 (assumed, Q-013 open): the statuses an offer can be
+// reverted from. Draft, pending_approval, changes_requested, accepted and declined cannot be reverted.
+const REVERTIBLE_STATUSES: readonly string[] = ['approved', 'released', 'corrections_requested', 'conditionally_accepted'];
+
+// AB#1234 (story: Revert an offer to draft for correction), criterion 1: the reason is 1 to 500 characters after trimming.
+const REVERT_REASON_MAX_LENGTH = 500;
+function readRevertReason(raw: unknown): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const value = raw.trim();
+  if (value.length === 0 || Array.from(value).length > REVERT_REASON_MAX_LENGTH) {
     return null;
   }
   return value;
@@ -1006,6 +1030,102 @@ export function registerOfferRoutes(
       res.status(200).json(toOfferResponse(frozenRow));
       return;
     }
+    // AB#1234 (story: Revert an offer to draft for correction), criteria 1 to 6: hr_admin reverts an approved, released,
+    // corrections_requested or conditionally_accepted offer to draft with a reason. Checks run in this order: role (403),
+    // declined (409), frozen (409 FROZEN), status (409), reason (400). The status, the reverted marker, the superseded current
+    // version, the replaced invitations, the audit entry and the candidate notice share one transaction.
+    if (action === 'revert') {
+      // AB#1234 (story: Revert an offer to draft for correction), criterion 6: approver and sys_admin get 403 whatever the status.
+      if (role !== 'hr_admin') {
+        res.status(403).json({ error: 'FORBIDDEN' });
+        return;
+      }
+      if (existing.status === 'declined') {
+        res.status(409).json({ error: 'NOT_ALLOWED', status: existing.status });
+        return;
+      }
+      if (existing.frozen === 1) {
+        res.status(409).json(FROZEN_BODY);
+        return;
+      }
+      const revertFrom = existing.status;
+      if (!REVERTIBLE_STATUSES.includes(revertFrom)) {
+        res.status(409).json({ error: 'NOT_ALLOWED', status: revertFrom });
+        return;
+      }
+      const revertReason = readRevertReason(body.reason);
+      if (revertReason === null) {
+        res.status(400).json({
+          error: 'VALIDATION',
+          errors: { reason: `Enter a reason of 1 to ${REVERT_REASON_MAX_LENGTH} characters` },
+        });
+        return;
+      }
+      const revertNowIso = new Date().toISOString();
+      const revertUpdatedAt = nextTimestamp(existing.updated_at);
+      const candidateEmail = existing.email;
+      const candidateFirstName = existing.first_name;
+      let reverted: boolean;
+      try {
+        reverted = runInTransaction(db, () => {
+          // The guard means a change made by another request in the meantime is not overwritten.
+          const result = db
+            .prepare(
+              "UPDATE offers SET status = 'draft', reverted_reason = ?, reverted_at = ?, updated_at = ? WHERE id = ? AND status = ? AND frozen = 0",
+            )
+            .run(revertReason, revertNowIso, revertUpdatedAt, id, revertFrom);
+          if (Number(result.changes) !== 1) {
+            return false;
+          }
+          // Criterion 2 (assumed, Q-016 open): an offer that had been released has versions; its current version is superseded
+          // so the candidate sees it read-only, and every unused invitation is replaced so its link stops working.
+          const versionCount = (
+            db.prepare('SELECT COUNT(*) AS count FROM offer_versions WHERE offer_id = ?').get(id) as { count: number }
+          ).count;
+          db.prepare("UPDATE offer_versions SET status = 'superseded' WHERE offer_id = ? AND status = 'current'").run(id);
+          db.prepare('UPDATE invitations SET replaced_at = ? WHERE offer_id = ? AND used_at IS NULL AND replaced_at IS NULL').run(
+            revertNowIso,
+            id,
+          );
+          addAuditEntry(db, {
+            entityType: 'offer',
+            entityId: id,
+            action: 'status_changed',
+            actor: role,
+            offerVersion: null,
+            before: { status: revertFrom, revertReason: existing.reverted_reason },
+            // The status before and after are audited with the reason.
+            after: { status: 'draft', revertReason: revertReason },
+          });
+          // Criterion 3 (assumed, Q-016 open): only a candidate whose offer had been released is told. The message has no terms.
+          if (versionCount > 0) {
+            queueInvitationNotification(db, {
+              recipientValue: candidateEmail,
+              event: 'offer_being_revised',
+              subject: 'Your offer is being revised',
+              body: `Hello ${candidateFirstName},\n\nYour offer is being revised. You will receive a new invitation when the revised offer is released.`,
+            });
+          }
+          return true;
+        });
+      } catch (err) {
+        console.error('Offer revert failed and was rolled back:', err);
+        res.status(500).json({ error: 'INTERNAL' });
+        return;
+      }
+      if (!reverted) {
+        if (isFrozenNow(db, id)) {
+          res.status(409).json(FROZEN_BODY);
+          return;
+        }
+        const current = findOffer(db, id);
+        res.status(409).json({ error: 'NOT_ALLOWED', status: current?.status ?? revertFrom });
+        return;
+      }
+      const revertedRow = findOffer(db, id) as OfferRow;
+      res.status(200).json(toOfferResponse(revertedRow));
+      return;
+    }
     if (!isOfferAction(action)) {
       res.status(400).json({ error: 'UNKNOWN_ACTION' });
       return;
@@ -1105,8 +1225,13 @@ export function registerOfferRoutes(
       // AB#1234, criterion 5: the status, its audit entry and its notification are written in one transaction.
       changed = runInTransaction(db, () => {
         // The status guard means a change made by another request in the meantime is not overwritten.
+        // AB#1234 (story: Revert an offer to draft for correction), criterion 5: the next submit clears the reverted marker.
+        // The extra clause is a fixed string, never built from input.
+        const clearRevertSql = action === 'submit' ? ', reverted_reason = NULL, reverted_at = NULL' : '';
         const result = db
-          .prepare('UPDATE offers SET status = ?, review_comment = ?, updated_at = ? WHERE id = ? AND status = ? AND frozen = 0')
+          .prepare(
+            `UPDATE offers SET status = ?, review_comment = ?, updated_at = ?${clearRevertSql} WHERE id = ? AND status = ? AND frozen = 0`,
+          )
           .run(rule.to, commentValue, updatedAt, id, fromStatus);
         if (Number(result.changes) !== 1) {
           return false;

@@ -95,6 +95,10 @@ export interface Offer {
   frozen?: boolean;
   frozenReason?: string | null;
   frozenAt?: string | null;
+  // AB#1234 (story: Revert an offer to draft for correction), criterion 6: the reverted marker, shown on a draft until the
+  // next submit (null otherwise). Returned by GET /api/offers/:id and by every action response.
+  revertedReason?: string | null;
+  revertedAt?: string | null;
   // AB#1234 (story: Candidate accepts the current offer version), criterion 6: null until the candidate accepts.
   candidateResponse?: CandidateResponseSummary | null;
   // AB#1234 (story: Candidate declines the offer with a reason), criterion 6: null until the candidate declines.

@@ -379,6 +379,8 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
   // AB#1234 (story: Freeze and resume an offer with a reason), criterion 7: the frozen flag and its reason, shown as a banner.
   const [frozen, setFrozen] = useState(false);
   const [frozenReason, setFrozenReason] = useState<string | null>(null);
+  // AB#1234 (story: Revert an offer to draft for correction), criterion 7: the reverted marker, shown as a banner on a draft.
+  const [revertedReason, setRevertedReason] = useState<string | null>(null);
   const [loadState, setLoadState] = useState<LoadState>(isNew ? 'ready' : 'loading');
   const [requisition, setRequisition] = useState<RequisitionSummary | null>(null);
   // AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 6: from GET /api/offers/:id.
@@ -495,6 +497,7 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
         setCandidateRequests(offer.candidateRequests ?? []);
         setFrozen(offer.frozen === true);
         setFrozenReason(offer.frozenReason ?? null);
+        setRevertedReason(offer.revertedReason ?? null);
         setSavedDraft(draftKey(toFormValues(offer), offer.requisition, stored));
         setLoadState('ready');
       })
@@ -655,6 +658,12 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
           <strong>{`Frozen: ${frozenReason ?? ''}`}</strong>
         </p>
       )}
+      {/* AB#1234 (story: Revert an offer to draft for correction), criterion 7: the reverted banner, until the next submit. */}
+      {revertedReason && offerStatus === 'draft' && (
+        <p role="status">
+          <strong>{`Reverted: ${revertedReason}`}</strong>
+        </p>
+      )}
       {/* AB#1234 (story: Candidate accepts the current offer version), criterion 6: the candidate's acceptance with its version and time. */}
       {candidateResponse && (
         <p>
@@ -707,6 +716,8 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
             // AB#1234 (story: Freeze and resume an offer with a reason), criterion 7: every action response carries the flag.
             setFrozen(changed.frozen === true);
             setFrozenReason(changed.frozenReason ?? null);
+            // AB#1234 (story: Revert an offer to draft for correction), criterion 7: every action response carries the marker.
+            setRevertedReason(changed.revertedReason ?? null);
             setReviewComment(changed.reviewComment ?? null);
             setCurrentVersion(changed.currentVersion ?? null);
             setInvitationStatus(changed.invitationStatus ?? null);

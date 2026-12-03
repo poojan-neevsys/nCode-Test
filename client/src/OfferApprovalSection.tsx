@@ -90,6 +90,33 @@ const FREEZABLE_STATUSES: readonly string[] = [
 const FREEZE_MESSAGE = 'Offer frozen. The candidate will see that the offer is paused.';
 const RESUME_MESSAGE = 'Offer resumed.';
 
+// AB#1234 (story: Revert an offer to draft for correction), criteria 1 and 7: revert is offered only in these statuses (assumed,
+// Q-013 open); the server checks them too. The reason is 1 to 500 characters after trimming.
+const REVERTIBLE_STATUSES: readonly string[] = ['approved', 'released', 'corrections_requested', 'conditionally_accepted'];
+const REVERT_REASON_MAX_LENGTH = 500;
+const REVERT_REASON_ID = 'offer-revert-reason';
+const REVERT_REASON_ERROR_ID = 'offer-revert-reason-error';
+const REVERT_MESSAGE = 'Offer reverted to draft for correction.';
+
+function describeRevertFailure(status: number, data: ActionBody | null): string {
+  if (status === 409 && data?.error === 'FROZEN') {
+    return 'This offer is frozen, so it cannot be reverted. Resume it first.';
+  }
+  if (status === 409) {
+    return `This offer is ${data?.status ?? 'no longer in a state that allows revert'}, so it cannot be reverted. Reload the page to see its current state.`;
+  }
+  if (status === 403) {
+    return 'You do not have permission to revert this offer.';
+  }
+  if (status === 404) {
+    return 'This offer could not be found.';
+  }
+  if (status === 0) {
+    return 'The action could not be completed because the connection failed. Try again.';
+  }
+  return 'The action could not be completed because of a server error. Try again.';
+}
+
 function describeFreezeFailure(action: FreezeAction, status: number): string {
   if (status === 409) {
     return `This offer cannot be ${action === 'freeze' ? 'frozen' : 'resumed'} right now. Reload the page to see its current state.`;
@@ -228,6 +255,14 @@ export function OfferApprovalSection({
   const freezeDialogRef = useRef<HTMLDialogElement>(null);
   const freezeButtonRef = useRef<HTMLButtonElement>(null);
   const freezeReasonRef = useRef<HTMLTextAreaElement>(null);
+  // AB#1234 (story: Revert an offer to draft for correction), criteria 1 and 7: hr_admin reverts with a required reason.
+  const canRevert =
+    role === 'hr_admin' && !frozen && offerStatus !== null && REVERTIBLE_STATUSES.includes(offerStatus);
+  const [revertReason, setRevertReason] = useState('');
+  const [revertReasonError, setRevertReasonError] = useState('');
+  const revertDialogRef = useRef<HTMLDialogElement>(null);
+  const revertButtonRef = useRef<HTMLButtonElement>(null);
+  const revertReasonRef = useRef<HTMLTextAreaElement>(null);
 
   // Posts one action to /api/offers/:id/actions and reports whether the server stored it.
   async function postAction(body: Record<string, unknown>): Promise<ActionOutcome> {
@@ -515,6 +550,63 @@ export function OfferApprovalSection({
   }
 
   // AB#1234 (story: Freeze and resume an offer with a reason), criteria 4 and 5: resume clears the flag; the status is unchanged.
+  // AB#1234 (story: Revert an offer to draft for correction), criterion 7: the dialog opens with an empty, labelled reason
+  // field and takes focus. Escape or Cancel closes it without reverting.
+  function openRevertDialog() {
+    setRevertReason('');
+    setRevertReasonError('');
+    revertDialogRef.current?.showModal();
+    revertReasonRef.current?.focus();
+  }
+
+  function closeRevertDialog() {
+    revertDialogRef.current?.close();
+  }
+
+  // Focus returns to the Revert button that opened the dialog.
+  function handleRevertDialogClose() {
+    revertButtonRef.current?.focus();
+  }
+
+  // AB#1234 (story: Revert an offer to draft for correction), criteria 1 and 7: the reason is checked here and on the server.
+  // A 400 errors.reason is shown next to the field; the typed reason stays in the dialog.
+  async function handleRevert(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) {
+      return;
+    }
+    const text = revertReason.trim();
+    if (text.length === 0) {
+      setRevertReasonError('Enter a reason for reverting this offer.');
+      revertReasonRef.current?.focus();
+      return;
+    }
+    if (Array.from(text).length > REVERT_REASON_MAX_LENGTH) {
+      setRevertReasonError(`The reason must be at most ${REVERT_REASON_MAX_LENGTH} characters.`);
+      revertReasonRef.current?.focus();
+      return;
+    }
+    setRevertReasonError('');
+    setBusy(true);
+    setMessage('');
+    setFormError('');
+    const outcome = await postAction({ action: 'revert', reason: text });
+    setBusy(false);
+    if (outcome.ok) {
+      closeRevertDialog();
+      setMessage(REVERT_MESSAGE);
+      onChanged(outcome.offer);
+      return;
+    }
+    if (outcome.status === 400 && outcome.data?.errors?.reason) {
+      setRevertReasonError(outcome.data.errors.reason);
+      revertReasonRef.current?.focus();
+      return;
+    }
+    closeRevertDialog();
+    setFormError(describeRevertFailure(outcome.status, outcome.data));
+  }
+
   async function resumeOffer() {
     if (busy) {
       return;
@@ -680,6 +772,48 @@ export function OfferApprovalSection({
             Resume offer
           </button>
         </p>
+      )}
+      {/* AB#1234 (story: Revert an offer to draft for correction), criteria 1 and 7: hr_admin reverts with a required reason. */}
+      {canRevert && (
+        <>
+          <p>
+            <button type="button" ref={revertButtonRef} disabled={busy} onClick={openRevertDialog}>
+              Revert offer
+            </button>
+          </p>
+          <dialog ref={revertDialogRef} aria-labelledby="revert-offer-heading" onClose={handleRevertDialogClose}>
+            <form onSubmit={handleRevert} noValidate>
+              <h3 id="revert-offer-heading">Revert offer to draft</h3>
+              <div>
+                <label htmlFor={REVERT_REASON_ID}>
+                  Reason for reverting (required, up to {REVERT_REASON_MAX_LENGTH} characters)
+                </label>
+                <br />
+                <textarea
+                  id={REVERT_REASON_ID}
+                  ref={revertReasonRef}
+                  rows={5}
+                  cols={60}
+                  value={revertReason}
+                  disabled={busy}
+                  aria-required={true}
+                  aria-invalid={revertReasonError ? true : undefined}
+                  aria-describedby={revertReasonError ? REVERT_REASON_ERROR_ID : undefined}
+                  onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setRevertReason(event.target.value)}
+                />
+                {revertReasonError && <p id={REVERT_REASON_ERROR_ID}>{revertReasonError}</p>}
+              </div>
+              <p>
+                <button type="submit" disabled={busy}>
+                  Confirm revert
+                </button>{' '}
+                <button type="button" onClick={closeRevertDialog} disabled={busy}>
+                  Cancel
+                </button>
+              </p>
+            </form>
+          </dialog>
+        </>
       )}
       {canSubmit && (
         <p>

@@ -16,6 +16,7 @@ import {
 import { AuditLog } from './AuditLog';
 import { CompensationSection } from './CompensationSection';
 import { LetterPreview } from './LetterPreview';
+import { OfferApprovalSection } from './OfferApprovalSection';
 
 // AB#1234, criteria 2 to 8: the offer form for /offers/new (create) and /offers/:id (view and save a draft).
 type FieldName =
@@ -88,6 +89,12 @@ function toRequestBody(values: FormValues, requisition: RequisitionSummary | nul
     // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 4: an empty choice removes the template.
     templateId: templateId === '' ? null : Number(templateId),
   };
+}
+
+// AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 2: a key for the
+// values that a save sends. Comparing keys shows whether the form has unsaved edits.
+function draftKey(values: FormValues, requisition: RequisitionSummary | null, templateId: string): string {
+  return JSON.stringify([values, requisition?.id ?? null, templateId]);
 }
 
 // AB#1234, criterion 6: after a create, the warnings are passed to the offer page in the history state.
@@ -343,6 +350,8 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
   const isNew = offerId === null;
   const [values, setValues] = useState<FormValues>(EMPTY_VALUES);
   const [offerStatus, setOfferStatus] = useState<string | null>(null);
+  // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 4: the latest review comment.
+  const [reviewComment, setReviewComment] = useState<string | null>(null);
   const [loadState, setLoadState] = useState<LoadState>(isNew ? 'ready' : 'loading');
   const [requisition, setRequisition] = useState<RequisitionSummary | null>(null);
   // AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 6: from GET /api/offers/:id.
@@ -355,6 +364,9 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
   // The picked template ('' for none) and the one stored on the offer. A preview saves the pick first when they differ.
   const [templateId, setTemplateId] = useState('');
   const [savedTemplateId, setSavedTemplateId] = useState('');
+  // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 2: the key of the values
+  // last loaded or saved. Submit for approval is blocked while the form differs from it.
+  const [savedDraft, setSavedDraft] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<OfferWarning[]>(() => (isNew ? [] : warningsFromHistory()));
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState('');
@@ -364,7 +376,8 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
   const [auditVersion, setAuditVersion] = useState(0);
 
   // AB#1234, criterion 4: only hr_admin can save, and only while the offer is a draft.
-  const canEdit = role === 'hr_admin' && (isNew || offerStatus === 'draft');
+  // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 5: changes_requested is editable too.
+  const canEdit = role === 'hr_admin' && (isNew || offerStatus === 'draft' || offerStatus === 'changes_requested');
 
   useEffect(() => {
     let cancelled = false;
@@ -444,6 +457,8 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
         setTemplateId(stored);
         setSavedTemplateId(stored);
         setOfferStatus(offer.status);
+        setReviewComment(offer.reviewComment ?? null);
+        setSavedDraft(draftKey(toFormValues(offer), offer.requisition, stored));
         setLoadState('ready');
       })
       .catch(() => {
@@ -482,7 +497,7 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
     if (status === 409) {
       const currentStatus = data?.status ?? offerStatus;
       setOfferStatus(currentStatus);
-      setFormError(`This offer is ${currentStatus ?? 'no longer a draft'}, so it can no longer be saved as a draft.`);
+      setFormError(`This offer is ${currentStatus ?? 'no longer editable'}, so it can no longer be saved.`);
       return;
     }
     if (status === 403) {
@@ -522,6 +537,7 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
         const stored = saved.templateId === null ? '' : String(saved.templateId);
         setTemplateId(stored);
         setSavedTemplateId(stored);
+        setSavedDraft(draftKey(toFormValues(saved), saved.requisition, stored));
         setOfferStatus(saved.status);
         setAuditVersion((version) => version + 1);
         setStatusMessage('Draft saved.');
@@ -576,10 +592,14 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
     return <p role="alert">The offer could not be loaded. Refresh the page to try again.</p>;
   }
 
+  // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 2: true while the form
+  // holds edits that are not saved, so Submit for approval would send the stored offer instead of what is shown.
+  const hasUnsavedEdits = savedDraft !== null && savedDraft !== draftKey(values, requisition, templateId);
+
   const readOnlyMessage =
     role !== 'hr_admin'
       ? 'You can view this offer but not change it.'
-      : `Only draft offers can be changed. This offer is ${offerStatus}.`;
+      : `Only draft or changes-requested offers can be changed. This offer is ${offerStatus}.`;
 
   function handleManagerChange(event: ChangeEvent<HTMLSelectElement>) {
     updateField('managerId', event.target.value);
@@ -593,6 +613,24 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
       <h1>{isNew ? 'New offer' : `Offer ${offerId}`}</h1>
       {!isNew && offerStatus && <p>Status: {offerStatus}</p>}
       {!canEdit && <p>{readOnlyMessage}</p>}
+
+      {/* AB#1234 (story: Submit an offer for approval, then approve it or request changes), criteria 1 to 4 and 7: the
+          actions allowed for this role and status. Submit needs the saved draft, so it sits beside the form. */}
+      {offerId !== null && offerStatus && (role === 'hr_admin' || role === 'approver') && (
+        <OfferApprovalSection
+          role={role}
+          offerId={offerId}
+          offerStatus={offerStatus}
+          reviewComment={reviewComment}
+          hasUnsavedEdits={hasUnsavedEdits}
+          onChanged={(changed) => {
+            setOfferStatus(changed.status);
+            setReviewComment(changed.reviewComment ?? null);
+            // The audit section reloads so the status_changed entry appears.
+            setAuditVersion((version) => version + 1);
+          }}
+        />
+      )}
 
       {warnings.length > 0 && (
         <div role="status">

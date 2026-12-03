@@ -12,6 +12,9 @@ const FIELD_LABELS: Record<string, string> = {
   phone: 'Phone',
   joiningDate: 'Joining date',
   managerId: 'Manager',
+  // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 5.
+  status: 'Status',
+  comment: 'Comment',
 };
 
 const ACTION_LABELS: Record<AuditEntry['action'], string> = {
@@ -19,6 +22,8 @@ const ACTION_LABELS: Record<AuditEntry['action'], string> = {
   updated: 'Updated',
   // AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 8: no amount is shown.
   compensation_updated: 'Compensation updated',
+  // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 5.
+  status_changed: 'Status changed',
 };
 
 function formatDateTime(value: string): string {

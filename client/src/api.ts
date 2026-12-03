@@ -83,6 +83,8 @@ export interface Offer {
   requisition: RequisitionSummary | null;
   // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 4: null when no template is chosen.
   templateId: number | null;
+  // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 4: the comment of the latest status change.
+  reviewComment?: string | null;
   compensation?: Compensation | null;
   createdAt: string;
   updatedAt: string;
@@ -133,7 +135,7 @@ export interface AuditEntry {
   id: number;
   entityType: string;
   entityId: number;
-  action: 'created' | 'updated' | 'compensation_updated';
+  action: 'created' | 'updated' | 'compensation_updated' | 'status_changed';
   actor: string;
   occurredAt: string;
   offerVersion: number | null;

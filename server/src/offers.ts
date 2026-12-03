@@ -9,6 +9,7 @@ import {
   validateCompensation,
   type Compensation,
 } from './compensation';
+import { queueNotification } from './notifications';
 import type { Role } from './permissions';
 import { formatAmount, formatJoiningDate, renderTemplate, type PlaceholderValues } from './templates';
 
@@ -17,6 +18,9 @@ import { formatAmount, formatJoiningDate, renderTemplate, type PlaceholderValues
 type OfferRow = {
   id: number;
   status: string;
+  // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 4: the comment of the
+  // latest status change, or null.
+  review_comment: string | null;
   first_name: string;
   last_name: string;
   email: string;
@@ -414,15 +418,137 @@ function toOfferResponse(row: OfferRow) {
             jobTitle: row.requisition_job_title,
             department: row.requisition_department,
           },
+    // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 4: shown on the offer page.
+    reviewComment: row.review_comment,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
 }
 
+// AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 5: the statuses in which
+// the offer may be saved (PUT /api/offers/:id and PUT /api/offers/:id/compensation).
+const EDITABLE_STATUSES: readonly string[] = ['draft', 'changes_requested'];
+
 // AB#1234 (story: Record annual compensation that only permitted roles can see), criteria 2 and 5: the decrypted
 // compensation, or null when none is recorded. Used only by GET /api/offers/:id, which hr_admin and approver may call.
 function readCompensation(row: OfferRow, key: Buffer): Compensation | null {
   return row.compensation_encrypted === null ? null : decryptCompensation(key, row.compensation_encrypted);
+}
+
+// AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 5: the letter for an offer with
+// every placeholder filled from the offer. Placeholders with no value are listed in missing.
+function renderLetter(db: DatabaseSync, row: OfferRow, body: string, key: Buffer): { text: string; missing: string[] } {
+  const manager =
+    row.manager_id === null
+      ? undefined
+      : (db.prepare('SELECT name FROM managers WHERE id = ?').get(row.manager_id) as { name: string } | undefined);
+  const compensation = readCompensation(row, key);
+  const values: PlaceholderValues = {
+    firstName: row.first_name,
+    lastName: row.last_name,
+    jobTitle: row.requisition_job_title,
+    department: row.requisition_department,
+    requisitionNumber: row.requisition_number,
+    joiningDate: row.joining_date === null ? null : formatJoiningDate(row.joining_date),
+    managerName: manager?.name ?? null,
+    annualAmount: compensation === null ? null : formatAmount(compensation.annualAmount),
+    currency: compensation === null ? null : compensation.currency,
+  };
+  return renderTemplate(body, values);
+}
+
+// AB#1234 (story: Submit an offer for approval, then approve it or request changes), criteria 1 to 7.
+type OfferAction = 'submit' | 'approve' | 'request_changes';
+
+interface ActionRule {
+  // The only role that may perform the action (criterion 7 checks it before the status).
+  role: Role;
+  // Statuses the offer must be in for the action (criterion 7).
+  from: readonly string[];
+  to: string;
+  // Criterion 6: the notification goes to this staff role.
+  notifyRole: 'hr_admin' | 'approver';
+  event: string;
+  subject: (candidateName: string) => string;
+}
+
+const ACTION_RULES: Record<OfferAction, ActionRule> = {
+  submit: {
+    role: 'hr_admin',
+    from: ['draft', 'changes_requested'],
+    to: 'pending_approval',
+    notifyRole: 'approver',
+    event: 'offer_submitted',
+    subject: (name) => `Offer for ${name} is waiting for approval`,
+  },
+  approve: {
+    role: 'approver',
+    from: ['pending_approval'],
+    to: 'approved',
+    notifyRole: 'hr_admin',
+    event: 'offer_approved',
+    subject: (name) => `Offer for ${name} was approved`,
+  },
+  request_changes: {
+    role: 'approver',
+    from: ['pending_approval'],
+    to: 'changes_requested',
+    notifyRole: 'hr_admin',
+    event: 'offer_changes_requested',
+    subject: (name) => `Changes requested on the offer for ${name}`,
+  },
+};
+
+function isOfferAction(value: unknown): value is OfferAction {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(ACTION_RULES, value);
+}
+
+// AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 4: 1 to 1000 characters
+// after trimming when required. Other actions may send a comment, which is checked only for length.
+const COMMENT_MAX_LENGTH = 1000;
+function readComment(raw: unknown, required: boolean): FieldResult<string | null> {
+  if (raw === undefined || raw === null) {
+    return required ? fail<string | null>('Comment is required') : ok<string | null>(null);
+  }
+  if (typeof raw !== 'string') {
+    return fail<string | null>('Comment must be text');
+  }
+  const value = raw.trim();
+  if (value.length === 0) {
+    return required ? fail<string | null>('Comment is required') : ok<string | null>(null);
+  }
+  if (Array.from(value).length > COMMENT_MAX_LENGTH) {
+    return fail<string | null>(`Comment must be at most ${COMMENT_MAX_LENGTH} characters`);
+  }
+  return ok<string | null>(value);
+}
+
+// AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 2: the items a submit
+// needs, named by the field keys the offer API uses in errors. "compensation" is the recorded compensation, and "letter"
+// is listed when the preview of the chosen template has missing values.
+function missingForSubmit(db: DatabaseSync, row: OfferRow, key: Buffer): string[] {
+  const missing: string[] = [];
+  if (row.first_name.trim().length === 0) missing.push('firstName');
+  if (row.last_name.trim().length === 0) missing.push('lastName');
+  if (row.email.trim().length === 0) missing.push('email');
+  if (row.phone === null || row.phone.trim().length === 0) missing.push('phone');
+  if (row.requisition_id === null) missing.push('requisitionId');
+  if (row.joining_date === null) missing.push('joiningDate');
+  if (row.manager_id === null) missing.push('managerId');
+  if (row.compensation_encrypted === null) missing.push('compensation');
+  // Only an active template can be sent; an inactive one counts as no template.
+  const template =
+    row.template_id === null
+      ? undefined
+      : (db.prepare('SELECT body, active FROM templates WHERE id = ?').get(row.template_id) as
+          | { body: string; active: number }
+          | undefined);
+  if (!template || template.active !== 1) {
+    missing.push('templateId');
+  } else if (renderLetter(db, row, template.body, key).missing.length > 0) {
+    missing.push('letter');
+  }
+  return missing;
 }
 
 export function registerOfferRoutes(app: express.Express, db: DatabaseSync, compensationKey: Buffer): void {
@@ -509,7 +635,7 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
       res.status(404).json({ error: 'NOT_FOUND' });
       return;
     }
-    if (existing.status !== 'draft') {
+    if (!EDITABLE_STATUSES.includes(existing.status)) {
       res.status(409).json({ error: 'NOT_DRAFT', status: existing.status });
       return;
     }
@@ -519,25 +645,33 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
       return;
     }
     const updatedAt = nextTimestamp(existing.updated_at);
+    let saved: boolean;
     try {
       // AB#1234 audit log story, criterion 2: the update and its audit entry are stored in one transaction.
-      runInTransaction(db, () => {
-        db.prepare(
-          `UPDATE offers
+      saved = runInTransaction(db, () => {
+        // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 5: the status guard
+        // means an offer that left draft or changes_requested after the check above is not written.
+        const result = db
+          .prepare(
+            `UPDATE offers
            SET first_name = ?, last_name = ?, email = ?, phone = ?, joining_date = ?, manager_id = ?, requisition_id = ?, template_id = ?, updated_at = ?
-           WHERE id = ?`,
-        ).run(
-          input.firstName,
-          input.lastName,
-          input.email,
-          input.phone,
-          input.joiningDate,
-          input.managerId,
-          input.requisitionId,
-          input.templateId,
-          updatedAt,
-          id,
-        );
+           WHERE id = ? AND status IN ('draft', 'changes_requested')`,
+          )
+          .run(
+            input.firstName,
+            input.lastName,
+            input.email,
+            input.phone,
+            input.joiningDate,
+            input.managerId,
+            input.requisitionId,
+            input.templateId,
+            updatedAt,
+            id,
+          );
+        if (Number(result.changes) !== 1) {
+          return false;
+        }
         // Audit log story, criterion 4: a save that changes no field writes no audit entry.
         addAuditEntry(db, {
           entityType: 'offer',
@@ -548,6 +682,7 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
           before: rowSnapshot(existing),
           after: offerSnapshot(input),
         });
+        return true;
       });
     } catch (err) {
       // Audit log story, criterion 3: a failed audit write rolls the offer change back and returns 500.
@@ -555,8 +690,127 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
       res.status(500).json({ error: 'INTERNAL' });
       return;
     }
+    if (!saved) {
+      const current = findOffer(db, id);
+      res.status(409).json({ error: 'NOT_DRAFT', status: current?.status ?? existing.status });
+      return;
+    }
     const row = findOffer(db, id) as OfferRow;
     res.status(200).json({ ...toOfferResponse(row), warnings: findDuplicateWarnings(db, row.email, id) });
+  });
+
+  // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 8: the offers waiting
+  // for approval, oldest first. Only approver may call it (permission map).
+  registerStaffRoute(app, 'GET', '/api/approvals', (_req, res) => {
+    const rows = db
+      .prepare(`${OFFER_SELECT} WHERE offers.status = 'pending_approval' ORDER BY offers.updated_at ASC, offers.id ASC`)
+      .all() as unknown as OfferRow[];
+    res.status(200).json({ items: rows.map(toOfferResponse) });
+  });
+
+  // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criteria 1 to 7.
+  // Checks run in this order: unknown action (400), role (403), status (409), comment (400), required data (400
+  // INCOMPLETE), joining date (409). The status change, its audit entry and its notification share one transaction.
+  registerStaffRoute(app, 'POST', '/api/offers/:id/actions', (req, res) => {
+    const role = res.locals.role as Role;
+    const id = parseOfferId(req.params.id);
+    const existing = id === null ? undefined : findOffer(db, id);
+    if (id === null || !existing) {
+      res.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    const body = requestBody(req);
+    const action: unknown = body.action;
+    if (!isOfferAction(action)) {
+      res.status(400).json({ error: 'UNKNOWN_ACTION' });
+      return;
+    }
+    const rule = ACTION_RULES[action];
+    // Criterion 7: a role that may never perform this action gets 403 whatever the status.
+    if (rule.role !== role) {
+      res.status(403).json({ error: 'FORBIDDEN' });
+      return;
+    }
+    const fromStatus = existing.status;
+    if (!rule.from.includes(fromStatus)) {
+      res.status(409).json({ error: 'NOT_ALLOWED', status: fromStatus });
+      return;
+    }
+    const comment = readComment(body.comment, action === 'request_changes');
+    if (!comment.ok) {
+      res.status(400).json({ error: 'VALIDATION', errors: { comment: comment.message } });
+      return;
+    }
+    const commentValue = comment.value;
+    if (action === 'submit') {
+      // AB#1234, criterion 2: every missing item is listed; the joining date is checked only when nothing is missing.
+      const missing = missingForSubmit(db, existing, compensationKey);
+      if (missing.length > 0) {
+        res.status(400).json({ error: 'INCOMPLETE', missing });
+        return;
+      }
+      // AB#1234, criterion 2: the joining date must be today or later (Q-006 assumed).
+      if (existing.joining_date !== null && existing.joining_date < localDateString()) {
+        res.status(409).json({ error: 'JOINING_DATE_PASSED' });
+        return;
+      }
+    }
+    const candidateName = `${existing.first_name} ${existing.last_name}`;
+    const updatedAt = nextTimestamp(existing.updated_at);
+    // Notification fields: only the allowlisted, non-compensation values (see notifications.ts).
+    const notificationFields: Record<string, string> = {
+      candidate_name: candidateName,
+      offer_id: String(id),
+      offer_status: rule.to,
+    };
+    if (existing.requisition_job_title) {
+      notificationFields.requisition_title = existing.requisition_job_title;
+    }
+    if (existing.joining_date) {
+      notificationFields.start_date = existing.joining_date;
+    }
+    let changed: boolean;
+    try {
+      // AB#1234, criterion 5: the status, its audit entry and its notification are written in one transaction.
+      changed = runInTransaction(db, () => {
+        // The status guard means a change made by another request in the meantime is not overwritten.
+        const result = db
+          .prepare('UPDATE offers SET status = ?, review_comment = ?, updated_at = ? WHERE id = ? AND status = ?')
+          .run(rule.to, commentValue, updatedAt, id, fromStatus);
+        if (Number(result.changes) !== 1) {
+          return false;
+        }
+        addAuditEntry(db, {
+          entityType: 'offer',
+          entityId: id,
+          action: 'status_changed',
+          actor: role,
+          offerVersion: null,
+          // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 4: the prior comment.
+          before: { status: fromStatus, comment: existing.review_comment },
+          after: { status: rule.to, comment: commentValue },
+        });
+        queueNotification(db, {
+          recipientType: 'staff_role',
+          recipientValue: rule.notifyRole,
+          event: rule.event,
+          subject: rule.subject(candidateName),
+          fields: notificationFields,
+        });
+        return true;
+      });
+    } catch (err) {
+      console.error('Offer action failed and was rolled back:', err);
+      res.status(500).json({ error: 'INTERNAL' });
+      return;
+    }
+    if (!changed) {
+      const current = findOffer(db, id);
+      res.status(409).json({ error: 'NOT_ALLOWED', status: current?.status ?? fromStatus });
+      return;
+    }
+    const row = findOffer(db, id) as OfferRow;
+    res.status(200).json(toOfferResponse(row));
   });
 
   // AB#1234 (story: Record annual compensation that only permitted roles can see), criteria 2 to 5 and 8.
@@ -569,7 +823,7 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
       res.status(404).json({ error: 'NOT_FOUND' });
       return;
     }
-    if (existing.status !== 'draft') {
+    if (!EDITABLE_STATUSES.includes(existing.status)) {
       res.status(409).json({ error: 'NOT_DRAFT', status: existing.status });
       return;
     }
@@ -579,10 +833,20 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
       return;
     }
     const encrypted = encryptCompensation(compensationKey, value);
+    let saved: boolean;
     try {
       // AB#1234, criterion 8: the stored value and its audit entry are written in one transaction.
-      runInTransaction(db, () => {
-        db.prepare('UPDATE offers SET compensation_encrypted = ? WHERE id = ?').run(encrypted, id);
+      saved = runInTransaction(db, () => {
+        // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 5: the status guard
+        // means compensation is not written to an offer that is no longer editable.
+        const result = db
+          .prepare(
+            "UPDATE offers SET compensation_encrypted = ? WHERE id = ? AND status IN ('draft', 'changes_requested')",
+          )
+          .run(encrypted, id);
+        if (Number(result.changes) !== 1) {
+          return false;
+        }
         addAuditEntry(db, {
           entityType: 'offer',
           entityId: id,
@@ -592,10 +856,16 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
           before: null,
           after: { compensation: 'set' },
         });
+        return true;
       });
     } catch (err) {
       console.error('Compensation save failed and was rolled back:', err);
       res.status(500).json({ error: 'INTERNAL' });
+      return;
+    }
+    if (!saved) {
+      const current = findOffer(db, id);
+      res.status(409).json({ error: 'NOT_DRAFT', status: current?.status ?? existing.status });
       return;
     }
     res.status(200).json({ id, compensation: value });
@@ -618,23 +888,7 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
       res.status(409).json({ error: 'NO_TEMPLATE' });
       return;
     }
-    const manager =
-      row.manager_id === null
-        ? undefined
-        : (db.prepare('SELECT name FROM managers WHERE id = ?').get(row.manager_id) as { name: string } | undefined);
-    const compensation = readCompensation(row, compensationKey);
-    const values: PlaceholderValues = {
-      firstName: row.first_name,
-      lastName: row.last_name,
-      jobTitle: row.requisition_job_title,
-      department: row.requisition_department,
-      requisitionNumber: row.requisition_number,
-      joiningDate: row.joining_date === null ? null : formatJoiningDate(row.joining_date),
-      managerName: manager?.name ?? null,
-      annualAmount: compensation === null ? null : formatAmount(compensation.annualAmount),
-      currency: compensation === null ? null : compensation.currency,
-    };
-    const { text, missing } = renderTemplate(template.body, values);
+    const { text, missing } = renderLetter(db, row, template.body, compensationKey);
     res.status(200).json({ text, missing });
   });
 }

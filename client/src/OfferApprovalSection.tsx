@@ -197,6 +197,39 @@ export function OfferApprovalSection({
     setFormError(describeFailure('release', outcome.status, outcome.data));
   }
 
+  // AB#1234 (story: Candidate signs in securely from the invitation link), criterion 8: sends a new invitation and shows the
+  // new invitation's delivery status once the server answers.
+  async function resendInvitation() {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    setMessage('');
+    setFormError('');
+    let outcome: ActionOutcome;
+    try {
+      const res = await sendJson(`/api/offers/${offerId}/invitation`, role, 'POST', {});
+      const data = await readJson<ActionBody>(res);
+      outcome =
+        res.ok && data && typeof data.id === 'number'
+          ? { ok: true, offer: data as Offer }
+          : { ok: false, status: res.status, data };
+    } catch {
+      outcome = { ok: false, status: 0, data: null };
+    }
+    setBusy(false);
+    if (outcome.ok) {
+      setMessage('A new invitation email has been queued. Earlier invitation links no longer work.');
+      onChanged(outcome.offer);
+      return;
+    }
+    setFormError(
+      outcome.status === 409
+        ? 'This offer has not been released, so no invitation can be sent.'
+        : describeFailure('release', outcome.status, outcome.data),
+    );
+  }
+
   async function handleRequestChanges(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) {
@@ -247,6 +280,13 @@ export function OfferApprovalSection({
         <p>
           Released as version {currentVersion}. Invitation email:{' '}
           {invitationStatus ? INVITATION_LABELS[invitationStatus] : 'not sent'}.
+        </p>
+      )}
+      {currentVersion !== null && role === 'hr_admin' && (
+        <p>
+          <button type="button" disabled={busy} onClick={() => void resendInvitation()}>
+            Resend invitation
+          </button>
         </p>
       )}
       <p role="status">{message}</p>

@@ -15,6 +15,10 @@ const FIELD_LABELS: Record<string, string> = {
   // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 5.
   status: 'Status',
   comment: 'Comment',
+  // AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 6 and
+  // AB#1234 (story: Candidate signs in securely from the invitation link), criterion 5.
+  invitation: 'Invitation',
+  session: 'Session',
 };
 
 const ACTION_LABELS: Record<AuditEntry['action'], string> = {
@@ -24,6 +28,10 @@ const ACTION_LABELS: Record<AuditEntry['action'], string> = {
   compensation_updated: 'Compensation updated',
   // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 5.
   status_changed: 'Status changed',
+  // AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 6.
+  invitation_sent: 'Invitation sent',
+  // AB#1234 (story: Candidate signs in securely from the invitation link), criterion 5.
+  signed_in: 'Candidate signed in',
 };
 
 function formatDateTime(value: string): string {

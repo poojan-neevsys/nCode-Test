@@ -6,6 +6,7 @@ import { AuditPage } from './AuditPage';
 import { TemplatesPage } from './TemplatesPage';
 import { NotificationsPage } from './NotificationsPage';
 import { ApprovalsPage } from './ApprovalsPage';
+import { CandidatePage } from './CandidatePage';
 
 const PAGE_LABELS: Record<string, string> = {
   '/': 'Home',
@@ -127,6 +128,16 @@ export default function App() {
       return <OfferForm key={`offer-${offerId}`} role={role} offerId={offerId} navigate={navigate} />;
     }
     return null;
+  }
+
+  // AB#1234 (story: Candidate signs in securely from the invitation link), criteria 6 and 7: the candidate page has its
+  // own session check and shows no staff navigation.
+  if (path === '/candidate') {
+    return (
+      <main>
+        <CandidatePage />
+      </main>
+    );
   }
 
   return (

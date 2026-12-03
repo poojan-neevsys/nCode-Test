@@ -141,7 +141,7 @@ export interface AuditEntry {
   id: number;
   entityType: string;
   entityId: number;
-  action: 'created' | 'updated' | 'compensation_updated' | 'status_changed';
+  action: 'created' | 'updated' | 'compensation_updated' | 'status_changed' | 'invitation_sent' | 'signed_in';
   actor: string;
   occurredAt: string;
   offerVersion: number | null;

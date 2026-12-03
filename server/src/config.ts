@@ -8,6 +8,7 @@ export interface AppConfig {
   notifyTransport: string;
   publicBaseUrl: string;
   invitationTtlHours: number;
+  candidateSessionHours: number;
 }
 
 const DEFAULT_PORT = 3000;
@@ -16,6 +17,9 @@ const DEFAULT_DATABASE_PATH = 'data/portal.db';
 // <PUBLIC_BASE_URL>/invite/<token>, and the invitation is valid for INVITATION_TTL_HOURS hours (default 168).
 const DEFAULT_PUBLIC_BASE_URL = 'http://localhost:3000';
 const DEFAULT_INVITATION_TTL_HOURS = 168;
+// AB#1234 (story: Candidate signs in securely from the invitation link), criterion 2 (INT-007 assumed): the candidate session
+// lasts CANDIDATE_SESSION_HOURS hours (default 8).
+const DEFAULT_CANDIDATE_SESSION_HOURS = 8;
 
 function loadPublicBaseUrl(env: NodeJS.ProcessEnv): string {
   const raw = env.PUBLIC_BASE_URL?.trim();
@@ -40,6 +44,18 @@ function loadInvitationTtlHours(env: NodeJS.ProcessEnv): number {
   const parsed = Number(raw);
   if (!Number.isSafeInteger(parsed) || parsed <= 0) {
     throw new Error('INVITATION_TTL_HOURS must be a positive whole number of hours');
+  }
+  return parsed;
+}
+
+function loadCandidateSessionHours(env: NodeJS.ProcessEnv): number {
+  const raw = env.CANDIDATE_SESSION_HOURS?.trim();
+  if (!raw) {
+    return DEFAULT_CANDIDATE_SESSION_HOURS;
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new Error('CANDIDATE_SESSION_HOURS must be a positive whole number of hours');
   }
   return parsed;
 }
@@ -104,5 +120,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const notifyTransport = loadNotifyTransport(env);
   const publicBaseUrl = loadPublicBaseUrl(env);
   const invitationTtlHours = loadInvitationTtlHours(env);
-  return { port, databasePath, compensationKey, notifyTransport, publicBaseUrl, invitationTtlHours };
+  const candidateSessionHours = loadCandidateSessionHours(env);
+  return {
+    port,
+    databasePath,
+    compensationKey,
+    notifyTransport,
+    publicBaseUrl,
+    invitationTtlHours,
+    candidateSessionHours,
+  };
 }

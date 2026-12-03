@@ -17,6 +17,8 @@ const FIELD_LABELS: Record<string, string> = {
 const ACTION_LABELS: Record<AuditEntry['action'], string> = {
   created: 'Created',
   updated: 'Updated',
+  // AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 8: no amount is shown.
+  compensation_updated: 'Compensation updated',
 };
 
 function formatDateTime(value: string): string {

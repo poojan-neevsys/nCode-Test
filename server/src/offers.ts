@@ -3,6 +3,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { registerStaffRoute } from './auth';
 import { addAuditEntry, type AuditState } from './audit';
 import { runInTransaction } from './db';
+import {
+  decryptCompensation,
+  encryptCompensation,
+  validateCompensation,
+  type Compensation,
+} from './compensation';
 import type { Role } from './permissions';
 
 // AB#1234 (story: HR Admin creates and saves a draft offer).
@@ -20,6 +26,8 @@ type OfferRow = {
   requisition_number: string | null;
   requisition_job_title: string | null;
   requisition_department: string | null;
+  // AB#1234 (story: Record annual compensation that only permitted roles can see): AES-256-GCM text, never returned by lists.
+  compensation_encrypted: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -367,7 +375,13 @@ function toOfferResponse(row: OfferRow) {
   };
 }
 
-export function registerOfferRoutes(app: express.Express, db: DatabaseSync): void {
+// AB#1234 (story: Record annual compensation that only permitted roles can see), criteria 2 and 5: the decrypted
+// compensation, or null when none is recorded. Used only by GET /api/offers/:id, which hr_admin and approver may call.
+function readCompensation(row: OfferRow, key: Buffer): Compensation | null {
+  return row.compensation_encrypted === null ? null : decryptCompensation(key, row.compensation_encrypted);
+}
+
+export function registerOfferRoutes(app: express.Express, db: DatabaseSync, compensationKey: Buffer): void {
   // AB#1234, criterion 7: managers for the manager select list.
   registerStaffRoute(app, 'GET', '/api/managers', (_req, res) => {
     const items = db.prepare('SELECT id, name, email FROM managers ORDER BY id').all();
@@ -387,7 +401,9 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync): voi
       res.status(404).json({ error: 'NOT_FOUND' });
       return;
     }
-    res.status(200).json(toOfferResponse(row));
+    // AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 5: included for
+    // hr_admin and approver only (sys_admin cannot reach this route). The list endpoint never includes it.
+    res.status(200).json({ ...toOfferResponse(row), compensation: readCompensation(row, compensationKey) });
   });
 
   // AB#1234, criterion 2: a new offer always starts in status draft.
@@ -495,5 +511,47 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync): voi
     }
     const row = findOffer(db, id) as OfferRow;
     res.status(200).json({ ...toOfferResponse(row), warnings: findDuplicateWarnings(db, row.email, id) });
+  });
+
+  // AB#1234 (story: Record annual compensation that only permitted roles can see), criteria 2 to 5 and 8.
+  // hr_admin only (enforced by the route map; approver gets 403 before this runs). Only a draft can change.
+  // The value is stored encrypted and the audit entry holds neither the amount nor the currency.
+  registerStaffRoute(app, 'PUT', '/api/offers/:id/compensation', (req, res) => {
+    const id = parseOfferId(req.params.id);
+    const existing = id === null ? undefined : findOffer(db, id);
+    if (id === null || !existing) {
+      res.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    if (existing.status !== 'draft') {
+      res.status(409).json({ error: 'NOT_DRAFT', status: existing.status });
+      return;
+    }
+    const { errors, value } = validateCompensation(requestBody(req));
+    if (!value) {
+      res.status(400).json({ error: 'VALIDATION', errors });
+      return;
+    }
+    const encrypted = encryptCompensation(compensationKey, value);
+    try {
+      // AB#1234, criterion 8: the stored value and its audit entry are written in one transaction.
+      runInTransaction(db, () => {
+        db.prepare('UPDATE offers SET compensation_encrypted = ? WHERE id = ?').run(encrypted, id);
+        addAuditEntry(db, {
+          entityType: 'offer',
+          entityId: id,
+          action: 'compensation_updated',
+          actor: res.locals.role as Role,
+          offerVersion: null,
+          before: null,
+          after: { compensation: 'set' },
+        });
+      });
+    } catch (err) {
+      console.error('Compensation save failed and was rolled back:', err);
+      res.status(500).json({ error: 'INTERNAL' });
+      return;
+    }
+    res.status(200).json({ id, compensation: value });
   });
 }

@@ -1,14 +1,46 @@
 import path from 'node:path';
+import { DEV_COMPENSATION_KEY, isValidCompensationKey } from './compensation';
 
 export interface AppConfig {
   port: number;
   databasePath: string;
+  compensationKey: Buffer;
 }
 
 const DEFAULT_PORT = 3000;
 const DEFAULT_DATABASE_PATH = 'data/portal.db';
 
-// Reads PORT and DATABASE_PATH from environment variables (see .env.example).
+// AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 7: COMPENSATION_KEY is
+// a base64 value that decodes to 32 bytes. In production a missing or invalid key stops startup; otherwise the
+// fixed development key is used with a warning. The key value is never printed.
+// AB#1234, criterion 7: Buffer.from(..., 'base64') silently skips invalid characters, so the syntax is checked
+// strictly first (standard alphabet, correct padding) and the decoded value must re-encode to the same string.
+const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+function decodeStrictBase64(value: string): Buffer | null {
+  if (value.length === 0 || value.length % 4 !== 0 || !BASE64_PATTERN.test(value)) {
+    return null;
+  }
+  const decoded = Buffer.from(value, 'base64');
+  return decoded.toString('base64') === value ? decoded : null;
+}
+
+function loadCompensationKey(env: NodeJS.ProcessEnv): Buffer {
+  const rawKey = env.COMPENSATION_KEY?.trim();
+  const decoded = rawKey ? decodeStrictBase64(rawKey) : null;
+  if (decoded && isValidCompensationKey(decoded)) {
+    return decoded;
+  }
+  if (env.NODE_ENV === 'production') {
+    throw new Error('COMPENSATION_KEY must be set to a base64 value that decodes to 32 bytes when NODE_ENV=production');
+  }
+  console.warn(
+    'COMPENSATION_KEY is missing or is not a base64 value that decodes to 32 bytes; using the fixed development key. Do not use this outside development.',
+  );
+  return DEV_COMPENSATION_KEY;
+}
+
+// Reads PORT, DATABASE_PATH and COMPENSATION_KEY from environment variables (see .env.example).
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const rawPort = env.PORT?.trim();
   let port = DEFAULT_PORT;
@@ -21,5 +53,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
 
   const databasePath = path.resolve(env.DATABASE_PATH?.trim() || DEFAULT_DATABASE_PATH);
-  return { port, databasePath };
+  const compensationKey = loadCompensationKey(env);
+  return { port, databasePath, compensationKey };
 }

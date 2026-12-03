@@ -8,6 +8,7 @@ import { registerOfferRoutes } from './offers';
 import { registerRequisitionRoutes } from './requisitions';
 import { pagesForRole, type Role } from './permissions';
 import { listAuditEntries } from './audit';
+import { DEV_COMPENSATION_KEY } from './compensation';
 
 // AB#1234 audit log story, criterion 4: a positive whole number, or null.
 function parsePositiveId(raw: unknown): number | null {
@@ -23,9 +24,15 @@ export const CLIENT_DIST_DIR = path.resolve(__dirname, '..', '..', 'client', 'di
 export interface AppOptions {
   db: DatabaseSync;
   clientDir?: string;
+  // AB#1234 (story: Record annual compensation that only permitted roles can see): loaded from COMPENSATION_KEY by loadConfig.
+  compensationKey?: Buffer;
 }
 
-export function createApp({ db, clientDir = CLIENT_DIST_DIR }: AppOptions): express.Express {
+export function createApp({
+  db,
+  clientDir = CLIENT_DIST_DIR,
+  compensationKey = DEV_COMPENSATION_KEY,
+}: AppOptions): express.Express {
   const app = express();
   app.disable('x-powered-by');
 
@@ -79,7 +86,7 @@ export function createApp({ db, clientDir = CLIENT_DIST_DIR }: AppOptions): expr
   });
 
   // AB#1234, criteria 2 to 9: offers and managers. Unregistered /api paths still fall through to the JSON 404.
-  registerOfferRoutes(app, db);
+  registerOfferRoutes(app, db, compensationKey);
 
   // AB#1234 (story: Link an offer to an open job requisition), criterion 2: requisition search for the offer form.
   registerRequisitionRoutes(app, db);

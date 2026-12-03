@@ -3,7 +3,9 @@ import type { DatabaseSync } from 'node:sqlite';
 // Audit log story, criteria 1 to 7. This module exposes only addAuditEntry and listAuditEntries.
 // No function here updates or deletes entries, and the audit_log table rejects UPDATE and DELETE (migration 0003).
 
-export type AuditAction = 'created' | 'updated';
+// AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 8: compensation_updated
+// entries never hold the amount or currency.
+export type AuditAction = 'created' | 'updated' | 'compensation_updated';
 export type AuditValue = string | number | null;
 export type AuditState = Record<string, AuditValue>;
 

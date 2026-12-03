@@ -20,6 +20,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, readonly Role[]>> = {
   'POST /api/offers': ['hr_admin'],
   'PUT /api/offers/:id': ['hr_admin'],
   'GET /api/managers': ['hr_admin', 'approver'],
+  // AB#1234 (story: Link an offer to an open job requisition), criterion 2: hr_admin and approver search open requisitions.
+  'GET /api/requisitions': ['hr_admin', 'approver'],
   // AB#1234 audit log story, criterion 3: hr_admin and sys_admin read the audit log; approver is refused.
   'GET /api/audit': ['hr_admin', 'sys_admin'],
 };

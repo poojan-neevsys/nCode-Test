@@ -63,6 +63,13 @@ export interface RequisitionSummary {
   department: string;
 }
 
+// AB#1234 (story: Record annual compensation that only permitted roles can see), criteria 5 and 6: returned by GET /api/offers/:id
+// for hr_admin and approver only. Null when none is recorded.
+export interface Compensation {
+  annualAmount: number;
+  currency: 'USD' | 'INR';
+}
+
 export interface Offer {
   id: number;
   status: string;
@@ -74,6 +81,7 @@ export interface Offer {
   managerId: number | null;
   requisitionId: number | null;
   requisition: RequisitionSummary | null;
+  compensation?: Compensation | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -106,7 +114,7 @@ export interface AuditEntry {
   id: number;
   entityType: string;
   entityId: number;
-  action: 'created' | 'updated';
+  action: 'created' | 'updated' | 'compensation_updated';
   actor: string;
   occurredAt: string;
   offerVersion: number | null;

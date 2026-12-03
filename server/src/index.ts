@@ -11,7 +11,7 @@ function main(): void {
     console.log(`Applied migrations: ${applied.join(', ')}`);
   }
 
-  const app = createApp({ db });
+  const app = createApp({ db, compensationKey: config.compensationKey });
   app.listen(config.port, () => {
     console.log(`HR Onboarding Portal listening on port ${config.port}`);
   });

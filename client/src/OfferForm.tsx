@@ -3,6 +3,7 @@ import {
   apiFetch,
   readJson,
   sendJson,
+  type Compensation,
   type Manager,
   type Offer,
   type OfferErrorBody,
@@ -12,6 +13,7 @@ import {
   type SavedOffer,
 } from './api';
 import { AuditLog } from './AuditLog';
+import { CompensationSection } from './CompensationSection';
 
 // AB#1234, criteria 2 to 8: the offer form for /offers/new (create) and /offers/:id (view and save a draft).
 type FieldName = 'firstName' | 'lastName' | 'email' | 'phone' | 'joiningDate' | 'managerId' | 'requisitionId';
@@ -330,6 +332,8 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
   const [offerStatus, setOfferStatus] = useState<string | null>(null);
   const [loadState, setLoadState] = useState<LoadState>(isNew ? 'ready' : 'loading');
   const [requisition, setRequisition] = useState<RequisitionSummary | null>(null);
+  // AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 6: from GET /api/offers/:id.
+  const [compensation, setCompensation] = useState<Compensation | null>(null);
   const [managers, setManagers] = useState<Manager[]>([]);
   const [managersFailed, setManagersFailed] = useState(false);
   const [warnings, setWarnings] = useState<OfferWarning[]>(() => (isNew ? [] : warningsFromHistory()));
@@ -392,6 +396,7 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
         }
         setValues(toFormValues(offer));
         setRequisition(offer.requisition);
+        setCompensation(offer.compensation ?? null);
         setOfferStatus(offer.status);
         setLoadState('ready');
       })
@@ -628,6 +633,22 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
           </button>
         </p>
       </form>
+
+      {/* AB#1234 (story: Record annual compensation that only permitted roles can see), criteria 6 and 9: hr_admin and approver
+          see the amount; the server never returns it to sys_admin. */}
+      {offerId !== null && (role === 'hr_admin' || role === 'approver') && (
+        <CompensationSection
+          role={role}
+          offerId={offerId}
+          offerStatus={offerStatus}
+          compensation={compensation}
+          onSaved={(saved) => {
+            setCompensation(saved);
+            // The audit section reloads so the compensation_updated entry appears.
+            setAuditVersion((version) => version + 1);
+          }}
+        />
+      )}
 
       {/* AB#1234 audit log story, criterion 6: hr_admin sees the audit entries of the offer on its page. */}
       {offerId !== null && role === 'hr_admin' && <AuditLog key={auditVersion} role={role} offerId={offerId} />}

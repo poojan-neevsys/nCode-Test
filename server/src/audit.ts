@@ -7,7 +7,15 @@ import type { DatabaseSync } from 'node:sqlite';
 // entries never hold the amount or currency.
 // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 5: status_changed holds
 // the status before and after, and the comment when the action sent one.
-export type AuditAction = 'created' | 'updated' | 'compensation_updated' | 'status_changed';
+// AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 6: invitation_sent.
+// AB#1234 (story: Candidate signs in securely from the invitation link), criterion 5: signed_in.
+export type AuditAction =
+  | 'created'
+  | 'updated'
+  | 'compensation_updated'
+  | 'status_changed'
+  | 'invitation_sent'
+  | 'signed_in';
 export type AuditValue = string | number | null;
 export type AuditState = Record<string, AuditValue>;
 

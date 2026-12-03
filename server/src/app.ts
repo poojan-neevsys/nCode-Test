@@ -8,6 +8,7 @@ import { registerOfferRoutes } from './offers';
 import { registerRequisitionRoutes } from './requisitions';
 import { registerTemplateRoutes } from './templates';
 import { registerNotificationRoutes } from './notification-routes';
+import { registerCandidateRoutes } from './candidate';
 import { pagesForRole, type Role } from './permissions';
 import { listAuditEntries } from './audit';
 import { DEV_COMPENSATION_KEY } from './compensation';
@@ -32,6 +33,8 @@ export interface AppOptions {
   // INVITATION_TTL_HOURS, loaded by loadConfig.
   publicBaseUrl?: string;
   invitationTtlHours?: number;
+  // AB#1234 (story: Candidate signs in securely from the invitation link): CANDIDATE_SESSION_HOURS, loaded by loadConfig.
+  candidateSessionHours?: number;
 }
 
 export function createApp({
@@ -40,6 +43,7 @@ export function createApp({
   compensationKey = DEV_COMPENSATION_KEY,
   publicBaseUrl = 'http://localhost:3000',
   invitationTtlHours = 168,
+  candidateSessionHours = 8,
 }: AppOptions): express.Express {
   const app = express();
   app.disable('x-powered-by');
@@ -104,6 +108,10 @@ export function createApp({
 
   // Notifications story, criteria 6 to 8: notification list for sys_admin and the dev mailbox.
   registerNotificationRoutes(app, db);
+
+  // AB#1234 (story: Candidate signs in securely from the invitation link), criteria 1 to 6: /invite/<token> and the
+  // candidate's own /api/candidate routes. Registered before the JSON 404 fallback and the client files.
+  registerCandidateRoutes(app, db, { sessionHours: candidateSessionHours });
 
   // Unknown /api/ paths return a JSON 404 and never fall through to the client.
   app.use('/api', (_req, res) => {

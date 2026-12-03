@@ -20,6 +20,7 @@ function main(): void {
     compensationKey: config.compensationKey,
     publicBaseUrl: config.publicBaseUrl,
     invitationTtlHours: config.invitationTtlHours,
+    candidateSessionHours: config.candidateSessionHours,
   });
   app.listen(config.port, () => {
     console.log(`HR Onboarding Portal listening on port ${config.port}`);

@@ -642,6 +642,12 @@ function releaseInTransaction(
     );
   const versionId = Number(inserted.lastInsertRowid);
 
+  // AB#1234 (story: Candidate signs in securely from the invitation link), criterion 4: earlier unused invitations are
+  // replaced by the new release, so their links get the invalid-link page.
+  db.prepare('UPDATE invitations SET replaced_at = ? WHERE offer_id = ? AND used_at IS NULL AND replaced_at IS NULL').run(
+    releasedAt,
+    id,
+  );
   // Criteria 2 and 3: the token is random, only its hash is stored, and the link goes only into the queued email.
   const { token, tokenHash } = createInvitationToken();
   const notificationId = queueInvitationNotification(db, {
@@ -651,8 +657,8 @@ function releaseInTransaction(
     body: invitationBody(existing.first_name, invitationLink(settings, token), settings),
   });
   db.prepare(
-    `INSERT INTO invitations (offer_id, version_id, token_hash, expires_at, used_at, notification_id, created_at)
-     VALUES (?, ?, ?, ?, NULL, ?, ?)`,
+    `INSERT INTO invitations (offer_id, version_id, token_hash, expires_at, used_at, replaced_at, notification_id, created_at)
+     VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)`,
   ).run(id, versionId, tokenHash, invitationExpiry(settings, now), notificationId, releasedAt);
 
   // Criterion 2: one audit entry with the version number. It holds no token and no compensation.
@@ -1089,5 +1095,71 @@ export function registerOfferRoutes(
       console.error('Offer version PDF failed:', err);
       res.status(500).json({ error: 'INTERNAL' });
     }
+  });
+
+  // AB#1234 (story: Candidate signs in securely from the invitation link), criteria 6 and 7: hr_admin sends a new invitation
+  // for an offer with a current version. Earlier unused invitations are replaced, so their links get the invalid-link page.
+  // The new invitation, its queued email, the replacement and the audit entry are stored in one transaction.
+  registerStaffRoute(app, 'POST', '/api/offers/:id/invitation', (req, res) => {
+    const role = res.locals.role as Role;
+    const id = parseOfferId(req.params.id);
+    const existing = id === null ? undefined : findOffer(db, id);
+    if (id === null || !existing) {
+      res.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    if (existing.current_version === null) {
+      res.status(409).json({ error: 'NOT_RELEASED' });
+      return;
+    }
+    let sent: boolean;
+    try {
+      sent = runInTransaction(db, () => {
+        const current = db
+          .prepare("SELECT id, version_number FROM offer_versions WHERE offer_id = ? AND status = 'current'")
+          .get(id) as unknown as { id: number; version_number: number } | undefined;
+        if (!current) {
+          return false;
+        }
+        const now = new Date();
+        const nowIso = now.toISOString();
+        db.prepare('UPDATE invitations SET replaced_at = ? WHERE offer_id = ? AND used_at IS NULL AND replaced_at IS NULL').run(
+          nowIso,
+          id,
+        );
+        // Criterion 6 (assumed, Q-036 open): a random token; only its hash is stored and the link goes only into the email.
+        const { token, tokenHash } = createInvitationToken();
+        const notificationId = queueInvitationNotification(db, {
+          recipientValue: existing.email,
+          event: INVITATION_EVENT,
+          subject: INVITATION_SUBJECT,
+          body: invitationBody(existing.first_name, invitationLink(invitationSettings, token), invitationSettings),
+        });
+        db.prepare(
+          `INSERT INTO invitations (offer_id, version_id, token_hash, expires_at, used_at, replaced_at, notification_id, created_at)
+           VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)`,
+        ).run(id, current.id, tokenHash, invitationExpiry(invitationSettings, now), notificationId, nowIso);
+        addAuditEntry(db, {
+          entityType: 'offer',
+          entityId: id,
+          action: 'invitation_sent',
+          actor: role,
+          offerVersion: current.version_number,
+          before: null,
+          after: { invitation: 'new' },
+        });
+        return true;
+      });
+    } catch (err) {
+      console.error('Invitation resend failed and was rolled back:', err);
+      res.status(500).json({ error: 'INTERNAL' });
+      return;
+    }
+    if (!sent) {
+      res.status(409).json({ error: 'NOT_RELEASED' });
+      return;
+    }
+    const row = findOffer(db, id) as OfferRow;
+    res.status(201).json({ ...toOfferResponse(row), invitationStatus: readInvitationStatus(db, id) });
   });
 }

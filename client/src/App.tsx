@@ -132,45 +132,61 @@ export default function App() {
 
   // AB#1234 (story: Candidate signs in securely from the invitation link), criteria 6 and 7: the candidate page has its
   // own session check and shows no staff navigation.
-  if (path === '/candidate') {
+  // AB#1234 (story: Apply the portal look and feel), criterion 7: /candidate and /invite show the top bar with only the
+  // product name and no navigation or role switcher; the candidate content is narrower.
+  if (path === '/candidate' || isCandidatePath) {
     return (
-      <main>
-        <CandidatePage />
-      </main>
+      <>
+        <header className="site-header">
+          <span className="brand">NeevSys HR</span>
+        </header>
+        <main className="candidate-main">
+          <CandidatePage />
+        </main>
+      </>
     );
   }
 
+  // AB#1234 (story: Apply the portal look and feel), criterion 2: an offer detail path (/offers/123) marks the /offers link.
+  const navPath = /^\/offers\/\d+$/.test(path) ? '/offers' : path;
+
   return (
     <>
-      <header>
-        <p>
-          <span>Current role: </span>
-          <strong>{role}</strong>
-        </p>
-        <div>
-          <label htmlFor="role-switcher">Role</label>{' '}
-          <select id="role-switcher" value={role} onChange={handleRoleChange}>
-            {ROLES.map((option) => (
-              <option key={option} value={option}>
-                {option}
-              </option>
-            ))}
-          </select>{' '}
-          <span>Development sign-in</span>
-        </div>
+      <header className="site-header">
+        <span className="brand">NeevSys HR</span>
         {loadState === 'ready' && me && (
           <nav aria-label="Main">
             <ul>
               {me.pages
                 .filter((page) => !page.includes(':'))
                 .map((page) => (
+                  // AB#1234 (story: Apply the portal look and feel), criterion 2: the link for the current path is marked.
                   <li key={page}>
-                    <a href={page}>{PAGE_LABELS[page] ?? page}</a>
+                    <a href={page} aria-current={page === navPath ? 'page' : undefined}>
+                      {PAGE_LABELS[page] ?? page}
+                    </a>
                   </li>
                 ))}
             </ul>
           </nav>
         )}
+        <div className="header-role">
+          <p>
+            <span>Current role: </span>
+            <strong>{role}</strong>
+          </p>
+          <div>
+            <label htmlFor="role-switcher">Role</label>{' '}
+            <select id="role-switcher" value={role} onChange={handleRoleChange}>
+              {ROLES.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>{' '}
+            <span>Development sign-in</span>
+          </div>
+        </div>
       </header>
       <main>
         {loadState === 'loading' && <p role="status">Loading your access…</p>}

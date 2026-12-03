@@ -22,6 +22,7 @@ import { AuditLog } from './AuditLog';
 import { CompensationSection } from './CompensationSection';
 import { LetterPreview } from './LetterPreview';
 import { OfferApprovalSection } from './OfferApprovalSection';
+import { StatusBadge } from './StatusBadge';
 import { VersionsSection } from './VersionsSection';
 
 // AB#1234, criteria 2 to 8: the offer form for /offers/new (create) and /offers/:id (view and save a draft).
@@ -294,7 +295,7 @@ function RequisitionPicker({ id, role, value, error, disabled, onChange }: Requi
   }
 
   return (
-    <div>
+    <div className="field-wide">
       <label htmlFor={id}>Job requisition (type at least 2 characters to search)</label>
       <br />
       <input
@@ -650,17 +651,20 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
       <p>
         <a href="/offers">Back to offers</a>
       </p>
-      <h1>{isNew ? 'New offer' : `Offer ${offerId}`}</h1>
+      <div className="title-row">
+        <h1>{isNew ? 'New offer' : `Offer ${offerId}`}</h1>
+        {!isNew && offerStatus && <StatusBadge status={offerStatus} />}
+      </div>
       {!isNew && offerStatus && <p>Status: {offerStatus}</p>}
       {/* AB#1234 (story: Freeze and resume an offer with a reason), criterion 7: the banner shows the reason as plain text. */}
       {frozen && (
-        <p role="status">
+        <p role="status" className="banner-warn">
           <strong>{`Frozen: ${frozenReason ?? ''}`}</strong>
         </p>
       )}
       {/* AB#1234 (story: Revert an offer to draft for correction), criterion 7: the reverted banner, until the next submit. */}
       {revertedReason && offerStatus === 'draft' && (
-        <p role="status">
+        <p role="status" className="banner-warn">
           <strong>{`Reverted: ${revertedReason}`}</strong>
         </p>
       )}
@@ -747,7 +751,7 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
       <p role="status">{statusMessage}</p>
       {formError && <p role="alert">{formError}</p>}
 
-      <form onSubmit={handleSubmit} noValidate>
+      <form onSubmit={handleSubmit} noValidate className="offer-form">
         <TextField
           id={fieldId('firstName')}
           label="First name (required)"

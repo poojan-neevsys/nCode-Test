@@ -728,7 +728,7 @@ export function OfferApprovalSection({
       {canFreeze && (
         <>
           <p>
-            <button type="button" ref={freezeButtonRef} disabled={busy} onClick={openFreezeDialog}>
+            <button type="button" className="btn-warn" ref={freezeButtonRef} disabled={busy} onClick={openFreezeDialog}>
               Freeze offer
             </button>
           </p>
@@ -777,7 +777,7 @@ export function OfferApprovalSection({
       {canRevert && (
         <>
           <p>
-            <button type="button" ref={revertButtonRef} disabled={busy} onClick={openRevertDialog}>
+            <button type="button" className="btn-warn" ref={revertButtonRef} disabled={busy} onClick={openRevertDialog}>
               Revert offer
             </button>
           </p>

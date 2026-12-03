@@ -74,6 +74,38 @@ const REQUEST_TYPE_LABELS: Record<CandidateRequestRecord['type'], string> = {
   conditional: 'Accept with conditions',
 };
 
+// AB#1234 (story: Freeze and resume an offer with a reason), criteria 2, 5 and 7: the freeze reason is 1 to 500 characters
+// after trimming. Freeze is offered only in these statuses (assumed, Q-013 open); the server checks them too.
+type FreezeAction = 'freeze' | 'resume';
+const FREEZE_REASON_MAX_LENGTH = 500;
+const FREEZE_REASON_ID = 'offer-freeze-reason';
+const FREEZE_REASON_ERROR_ID = 'offer-freeze-reason-error';
+const FREEZABLE_STATUSES: readonly string[] = [
+  'pending_approval',
+  'approved',
+  'released',
+  'corrections_requested',
+  'conditionally_accepted',
+];
+const FREEZE_MESSAGE = 'Offer frozen. The candidate will see that the offer is paused.';
+const RESUME_MESSAGE = 'Offer resumed.';
+
+function describeFreezeFailure(action: FreezeAction, status: number): string {
+  if (status === 409) {
+    return `This offer cannot be ${action === 'freeze' ? 'frozen' : 'resumed'} right now. Reload the page to see its current state.`;
+  }
+  if (status === 403) {
+    return 'You do not have permission to do this.';
+  }
+  if (status === 404) {
+    return 'This offer could not be found.';
+  }
+  if (status === 0) {
+    return 'The action could not be completed because the connection failed. Try again.';
+  }
+  return 'The action could not be completed because of a server error. Try again.';
+}
+
 function describeDecisionFailure(status: number, data: ActionBody | null): string {
   if (status === 409 && data?.error === 'NOT_LATEST') {
     return 'A newer request has come in since this one, so it can no longer be decided. Reload the page to see it.';
@@ -130,6 +162,9 @@ export interface OfferApprovalSectionProps {
   // AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criterion 7: every candidate
   // request, newest first, with its decision.
   candidateRequests: CandidateRequestRecord[];
+  // AB#1234 (story: Freeze and resume an offer with a reason), criterion 7: true while the offer is frozen. A frozen offer
+  // offers only Resume to HR.
+  frozen: boolean;
   onChanged: (offer: Offer) => void;
 }
 
@@ -144,6 +179,7 @@ export function OfferApprovalSection({
   currentVersion,
   invitationStatus,
   candidateRequests,
+  frozen,
   onChanged,
 }: OfferApprovalSectionProps) {
   const [busy, setBusy] = useState(false);
@@ -158,11 +194,12 @@ export function OfferApprovalSection({
   const releaseButtonRef = useRef<HTMLButtonElement>(null);
   const releaseConfirmRef = useRef<HTMLButtonElement>(null);
 
-  const canSubmit = role === 'hr_admin' && (offerStatus === 'draft' || offerStatus === 'changes_requested');
-  const canApprove = role === 'approver' && offerStatus === 'pending_approval';
+  // AB#1234 (story: Freeze and resume an offer with a reason), criterion 3: a frozen offer takes no other action here.
+  const canSubmit = role === 'hr_admin' && !frozen && (offerStatus === 'draft' || offerStatus === 'changes_requested');
+  const canApprove = role === 'approver' && !frozen && offerStatus === 'pending_approval';
   // AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 2: hr_admin releases
   // an approved offer after confirming that the candidate will be emailed.
-  const canRelease = role === 'hr_admin' && offerStatus === 'approved';
+  const canRelease = role === 'hr_admin' && !frozen && offerStatus === 'approved';
   // AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criteria 1 and 2: the latest
   // request is pending while the offer waits for HR and no decision has been recorded on it. Only hr_admin decides.
   const latestRequest = candidateRequests[0] ?? null;
@@ -173,7 +210,7 @@ export function OfferApprovalSection({
     PENDING_REQUEST_STATUSES.includes(offerStatus)
       ? latestRequest
       : null;
-  const canDecide = role === 'hr_admin' && pendingRequest !== null;
+  const canDecide = role === 'hr_admin' && !frozen && pendingRequest !== null;
   const [decisionKind, setDecisionKind] = useState<DecisionKind>('revise');
   const [decisionNote, setDecisionNote] = useState('');
   const [decisionNoteError, setDecisionNoteError] = useState('');
@@ -181,9 +218,19 @@ export function OfferApprovalSection({
   const decisionNoteRef = useRef<HTMLTextAreaElement>(null);
   const reviseButtonRef = useRef<HTMLButtonElement>(null);
   const keepButtonRef = useRef<HTMLButtonElement>(null);
+  // AB#1234 (story: Freeze and resume an offer with a reason), criteria 1, 2 and 5: hr_admin freezes an offer that may be
+  // frozen (never one that is already frozen) and resumes a frozen offer. Resume has no dialog.
+  const canFreeze =
+    role === 'hr_admin' && !frozen && offerStatus !== null && FREEZABLE_STATUSES.includes(offerStatus);
+  const canResume = role === 'hr_admin' && frozen;
+  const [freezeReason, setFreezeReason] = useState('');
+  const [freezeReasonError, setFreezeReasonError] = useState('');
+  const freezeDialogRef = useRef<HTMLDialogElement>(null);
+  const freezeButtonRef = useRef<HTMLButtonElement>(null);
+  const freezeReasonRef = useRef<HTMLTextAreaElement>(null);
 
-  async function send(action: OfferAction, text: string | null): Promise<ActionOutcome> {
-    const body = text === null ? { action } : { action, comment: text };
+  // Posts one action to /api/offers/:id/actions and reports whether the server stored it.
+  async function postAction(body: Record<string, unknown>): Promise<ActionOutcome> {
     try {
       const res = await sendJson(`/api/offers/${offerId}/actions`, role, 'POST', body);
       const data = await readJson<ActionBody>(res);
@@ -194,6 +241,10 @@ export function OfferApprovalSection({
     } catch {
       return { ok: false, status: 0, data: null };
     }
+  }
+
+  function send(action: OfferAction, text: string | null): Promise<ActionOutcome> {
+    return postAction(text === null ? { action } : { action, comment: text });
   }
 
   async function run(action: OfferAction) {
@@ -406,6 +457,81 @@ export function OfferApprovalSection({
     setFormError(describeFailure('request_changes', outcome.status, outcome.data));
   }
 
+  // AB#1234 (story: Freeze and resume an offer with a reason), criterion 2: the dialog opens with an empty, labelled reason
+  // field and takes focus. Escape or Cancel closes it without freezing.
+  function openFreezeDialog() {
+    setFreezeReason('');
+    setFreezeReasonError('');
+    freezeDialogRef.current?.showModal();
+    freezeReasonRef.current?.focus();
+  }
+
+  function closeFreezeDialog() {
+    freezeDialogRef.current?.close();
+  }
+
+  // Focus returns to the Freeze button that opened the dialog.
+  function handleFreezeDialogClose() {
+    freezeButtonRef.current?.focus();
+  }
+
+  // AB#1234 (story: Freeze and resume an offer with a reason), criteria 2 and 3: the reason is checked here and on the
+  // server. A 400 errors.reason is shown next to the field; the typed reason stays in the dialog.
+  async function handleFreeze(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) {
+      return;
+    }
+    const text = freezeReason.trim();
+    if (text.length === 0) {
+      setFreezeReasonError('Enter a reason for freezing this offer.');
+      freezeReasonRef.current?.focus();
+      return;
+    }
+    if (Array.from(text).length > FREEZE_REASON_MAX_LENGTH) {
+      setFreezeReasonError(`The reason must be at most ${FREEZE_REASON_MAX_LENGTH} characters.`);
+      freezeReasonRef.current?.focus();
+      return;
+    }
+    setFreezeReasonError('');
+    setBusy(true);
+    setMessage('');
+    setFormError('');
+    const outcome = await postAction({ action: 'freeze', reason: text });
+    setBusy(false);
+    if (outcome.ok) {
+      closeFreezeDialog();
+      setMessage(FREEZE_MESSAGE);
+      onChanged(outcome.offer);
+      return;
+    }
+    if (outcome.status === 400 && outcome.data?.errors?.reason) {
+      setFreezeReasonError(outcome.data.errors.reason);
+      freezeReasonRef.current?.focus();
+      return;
+    }
+    closeFreezeDialog();
+    setFormError(describeFreezeFailure('freeze', outcome.status));
+  }
+
+  // AB#1234 (story: Freeze and resume an offer with a reason), criteria 4 and 5: resume clears the flag; the status is unchanged.
+  async function resumeOffer() {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    setMessage('');
+    setFormError('');
+    const outcome = await postAction({ action: 'resume' });
+    setBusy(false);
+    if (outcome.ok) {
+      setMessage(RESUME_MESSAGE);
+      onChanged(outcome.offer);
+      return;
+    }
+    setFormError(describeFreezeFailure('resume', outcome.status));
+  }
+
   return (
     <section aria-labelledby="offer-approval-heading">
       <h2 id="offer-approval-heading">Approval</h2>
@@ -421,7 +547,7 @@ export function OfferApprovalSection({
           {invitationStatus ? INVITATION_LABELS[invitationStatus] : 'not sent'}.
         </p>
       )}
-      {currentVersion !== null && role === 'hr_admin' && (
+      {currentVersion !== null && role === 'hr_admin' && !frozen && (
         <p>
           <button type="button" disabled={busy} onClick={() => void resendInvitation()}>
             Resend invitation
@@ -504,6 +630,56 @@ export function OfferApprovalSection({
             </form>
           </dialog>
         </>
+      )}
+      {/* AB#1234 (story: Freeze and resume an offer with a reason), criteria 2, 5 and 7: hr_admin freezes with a required
+          reason, or resumes a frozen offer. */}
+      {canFreeze && (
+        <>
+          <p>
+            <button type="button" ref={freezeButtonRef} disabled={busy} onClick={openFreezeDialog}>
+              Freeze offer
+            </button>
+          </p>
+          <dialog ref={freezeDialogRef} aria-labelledby="freeze-offer-heading" onClose={handleFreezeDialogClose}>
+            <form onSubmit={handleFreeze} noValidate>
+              <h3 id="freeze-offer-heading">Freeze offer</h3>
+              <div>
+                <label htmlFor={FREEZE_REASON_ID}>
+                  Reason for freezing (required, up to {FREEZE_REASON_MAX_LENGTH} characters)
+                </label>
+                <br />
+                <textarea
+                  id={FREEZE_REASON_ID}
+                  ref={freezeReasonRef}
+                  rows={5}
+                  cols={60}
+                  value={freezeReason}
+                  disabled={busy}
+                  aria-required={true}
+                  aria-invalid={freezeReasonError ? true : undefined}
+                  aria-describedby={freezeReasonError ? FREEZE_REASON_ERROR_ID : undefined}
+                  onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setFreezeReason(event.target.value)}
+                />
+                {freezeReasonError && <p id={FREEZE_REASON_ERROR_ID}>{freezeReasonError}</p>}
+              </div>
+              <p>
+                <button type="submit" disabled={busy}>
+                  Confirm freeze
+                </button>{' '}
+                <button type="button" onClick={closeFreezeDialog} disabled={busy}>
+                  Cancel
+                </button>
+              </p>
+            </form>
+          </dialog>
+        </>
+      )}
+      {canResume && (
+        <p>
+          <button type="button" disabled={busy} onClick={() => void resumeOffer()}>
+            Resume offer
+          </button>
+        </p>
       )}
       {canSubmit && (
         <p>

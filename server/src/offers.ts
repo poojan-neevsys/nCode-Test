@@ -21,6 +21,7 @@ import {
   listOfferVersions,
   readInvitationStatus,
   readLatestAcceptance,
+  readLatestCandidateRequest,
   readLatestDecline,
   readOfferVersion,
   type InvitationSettings,
@@ -713,6 +714,9 @@ export function registerOfferRoutes(
       candidateResponse: readLatestAcceptance(db, row.id),
       // AB#1234 (story: Candidate declines the offer with a reason), criterion 6: the candidate's latest decline, or null.
       candidateDecline: readLatestDecline(db, row.id),
+      // AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 7: the candidate's latest
+      // request (corrections or conditional acceptance), or null.
+      candidateRequest: readLatestCandidateRequest(db, row.id),
     });
   });
 

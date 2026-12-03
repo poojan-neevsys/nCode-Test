@@ -4,6 +4,7 @@ import {
   readJson,
   sendJson,
   type CandidateDeclineSummary,
+  type CandidateRequestSummary,
   type CandidateResponseSummary,
   type Compensation,
   type InvitationStatus,
@@ -59,6 +60,12 @@ const EMPTY_VALUES: FormValues = {
   phone: '',
   joiningDate: '',
   managerId: '',
+};
+
+// AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 7: the type names shown to HR.
+const CANDIDATE_REQUEST_LABELS: Record<CandidateRequestSummary['type'], string> = {
+  corrections: 'Request corrections',
+  conditional: 'Accept with conditions',
 };
 
 type LoadState = 'loading' | 'ready' | 'missing' | 'error';
@@ -364,6 +371,8 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
   const [candidateResponse, setCandidateResponse] = useState<CandidateResponseSummary | null>(null);
   // AB#1234 (story: Candidate declines the offer with a reason), criterion 6: the candidate's decline, or null.
   const [candidateDecline, setCandidateDecline] = useState<CandidateDeclineSummary | null>(null);
+  // AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 7: the candidate's request, or null.
+  const [candidateRequest, setCandidateRequest] = useState<CandidateRequestSummary | null>(null);
   const [loadState, setLoadState] = useState<LoadState>(isNew ? 'ready' : 'loading');
   const [requisition, setRequisition] = useState<RequisitionSummary | null>(null);
   // AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 6: from GET /api/offers/:id.
@@ -474,6 +483,7 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
         setInvitationStatus(offer.invitationStatus ?? null);
         setCandidateResponse(offer.candidateResponse ?? null);
         setCandidateDecline(offer.candidateDecline ?? null);
+        setCandidateRequest(offer.candidateRequest ?? null);
         setSavedDraft(draftKey(toFormValues(offer), offer.requisition, stored));
         setLoadState('ready');
       })
@@ -645,6 +655,19 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
           </p>
           <p>Reason:</p>
           <p style={{ whiteSpace: 'pre-wrap' }}>{candidateDecline.text ?? ''}</p>
+        </section>
+      )}
+      {/* AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 7: the request with its type,
+          text, version and time. The text is plain text, so React escapes it. */}
+      {candidateRequest && (
+        <section aria-labelledby="candidate-request-heading">
+          <h2 id="candidate-request-heading">Candidate request</h2>
+          <p>Type: {CANDIDATE_REQUEST_LABELS[candidateRequest.type]}</p>
+          <p>
+            Version {candidateRequest.versionNumber}, sent {new Date(candidateRequest.respondedAt).toLocaleString()}
+          </p>
+          <p>Request:</p>
+          <p style={{ whiteSpace: 'pre-wrap' }}>{candidateRequest.text ?? ''}</p>
         </section>
       )}
       {!canEdit && <p>{readOnlyMessage}</p>}

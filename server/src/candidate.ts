@@ -266,18 +266,29 @@ function readCandidateOffer(db: DatabaseSync, offerId: number, key: Buffer): Can
 
 // AB#1234 (story: Candidate accepts the current offer version), criterion 1: the response types this story accepts.
 // AB#1234 (story: Candidate declines the offer with a reason), criterion 1: decline is accepted too.
-const RESPONSE_TYPES: readonly string[] = ['accept', 'decline'];
+// AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 1: corrections and conditional too.
+type RequestType = 'corrections' | 'conditional';
+type ResponseType = 'accept' | 'decline' | RequestType;
+const RESPONSE_TYPES: readonly string[] = ['accept', 'decline', 'corrections', 'conditional'];
+// Response types that carry free text: the text is required and checked against the type's limit.
+const TEXT_RESPONSE_TYPES: readonly string[] = ['decline', 'corrections', 'conditional'];
 
 // AB#1234 (story: Candidate declines the offer with a reason), criterion 1: the reason is 1 to 1000 characters after trimming.
 const DECLINE_REASON_MAX_LENGTH = 1000;
+// AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 1: 1 to 2000 characters after trimming.
+const REQUEST_TEXT_MAX_LENGTH = 2000;
 
-// Returns the trimmed reason, or null when it is missing, blank, not text or longer than the limit.
-function readDeclineReason(raw: unknown): string | null {
+function textMaxLength(type: string): number {
+  return type === 'decline' ? DECLINE_REASON_MAX_LENGTH : REQUEST_TEXT_MAX_LENGTH;
+}
+
+// Returns the trimmed text, or null when it is missing, blank, not text or longer than the limit.
+function readResponseText(raw: unknown, maxLength: number): string | null {
   if (typeof raw !== 'string') {
     return null;
   }
   const value = raw.trim();
-  if (value.length === 0 || Array.from(value).length > DECLINE_REASON_MAX_LENGTH) {
+  if (value.length === 0 || Array.from(value).length > maxLength) {
     return null;
   }
   return value;
@@ -396,6 +407,74 @@ function recordDecline(
   return true;
 }
 
+// AB#1234 (story: Candidate requests corrections or accepts with conditions), criteria 1, 2 and 5: the status and event of
+// each request. A conditional acceptance is not a final acceptance (BR-003): only HR moves it on (story 17).
+const REQUEST_RULES: Record<RequestType, { status: string; event: string; subject: (name: string, version: number) => string }> =
+  {
+    corrections: {
+      status: 'corrections_requested',
+      event: 'offer_corrections_requested',
+      subject: (name, version) => `${name} requested corrections to offer version ${version}`,
+    },
+    conditional: {
+      status: 'conditionally_accepted',
+      event: 'offer_conditionally_accepted',
+      subject: (name, version) => `${name} conditionally accepted offer version ${version}`,
+    },
+  };
+
+// AB#1234 (story: Candidate requests corrections or accepts with conditions), criteria 1, 2 and 5: stores the request text,
+// sets the status, writes the audit entry and queues the notification to hr_admin, all in the caller's transaction. The
+// guarded UPDATE only matches a released offer whose version is still current. Returns false when nothing was saved.
+// The free text is stored with the response only; it is not copied into the notification or the audit entry.
+function recordRequest(
+  db: DatabaseSync,
+  offerId: number,
+  type: RequestType,
+  versionNumber: number,
+  text: string,
+  candidateName: string,
+  nowIso: string,
+): boolean {
+  const rule = REQUEST_RULES[type];
+  const updated = db
+    .prepare(
+      `UPDATE offers SET status = ?, updated_at = ?
+       WHERE id = ? AND status = 'released'
+         AND EXISTS (SELECT 1 FROM offer_versions WHERE offer_versions.offer_id = offers.id
+           AND offer_versions.version_number = ? AND offer_versions.status = 'current')`,
+    )
+    .run(rule.status, nowIso, offerId, versionNumber);
+  if (Number(updated.changes) !== 1) {
+    return false;
+  }
+  db.prepare(
+    `INSERT INTO offer_responses (offer_id, type, version_number, text, responded_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(offerId, type, versionNumber, text, nowIso);
+  addAuditEntry(db, {
+    entityType: 'offer',
+    entityId: offerId,
+    action: 'status_changed',
+    actor: 'candidate',
+    offerVersion: versionNumber,
+    before: { status: 'released' },
+    after: { status: rule.status, version: versionNumber },
+  });
+  queueNotification(db, {
+    recipientType: 'staff_role',
+    recipientValue: 'hr_admin',
+    event: rule.event,
+    subject: rule.subject(candidateName, versionNumber),
+    fields: {
+      candidate_name: candidateName,
+      offer_id: String(offerId),
+      offer_status: rule.status,
+    },
+  });
+  return true;
+}
+
 export function registerCandidateRoutes(
   app: express.Express,
   db: DatabaseSync,
@@ -484,19 +563,26 @@ export function registerCandidateRoutes(
     }
     // AB#1234, criterion 2: the acceptance needs an explicit confirmation; anything other than true is refused.
     // AB#1234 (story: Candidate declines the offer with a reason), criterion 2: a decline needs a reason instead.
-    if (fields.type !== 'decline' && fields.confirmed !== true) {
+    // AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 2: a request needs text instead.
+    const hasText = TEXT_RESPONSE_TYPES.includes(fields.type as string);
+    if (!hasText && fields.confirmed !== true) {
       errors.confirmed = 'Tick the box to confirm that you accept this version';
     }
     // AB#1234 (story: Candidate declines the offer with a reason), criterion 2: 400 with errors.text when the reason is invalid.
-    const reason = fields.type === 'decline' ? readDeclineReason(fields.text) : null;
-    if (fields.type === 'decline' && reason === null) {
-      errors.text = `Enter a reason of 1 to ${DECLINE_REASON_MAX_LENGTH} characters`;
+    // AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 2: the same for a request's text.
+    const text = hasText ? readResponseText(fields.text, textMaxLength(fields.type as string)) : null;
+    if (hasText && text === null) {
+      errors.text =
+        fields.type === 'decline'
+          ? `Enter a reason of 1 to ${DECLINE_REASON_MAX_LENGTH} characters`
+          : `Enter 1 to ${REQUEST_TEXT_MAX_LENGTH} characters`;
     }
-    const responseType = fields.type === 'decline' ? 'decline' : 'accept';
     if (versionNumber === null || Object.keys(errors).length > 0) {
       res.status(400).json({ error: 'VALIDATION', errors });
       return;
     }
+    // Validated above: the type is one of RESPONSE_TYPES.
+    const responseType = fields.type as ResponseType;
 
     const offer = db
       .prepare('SELECT status, first_name, last_name FROM offers WHERE id = ?')
@@ -525,8 +611,15 @@ export function registerCandidateRoutes(
         if (responseType === 'accept') {
           return recordAcceptance(db, candidate.offerId, versionNumber, candidateName, nowIso);
         }
+        if (text === null) {
+          return false;
+        }
         // AB#1234 (story: Candidate declines the offer with a reason), criteria 1 and 5: reason is set when type is decline.
-        return reason !== null && recordDecline(db, candidate.offerId, versionNumber, reason, candidateName, nowIso);
+        if (responseType === 'decline') {
+          return recordDecline(db, candidate.offerId, versionNumber, text, candidateName, nowIso);
+        }
+        // AB#1234 (story: Candidate requests corrections or accepts with conditions), criteria 1, 2 and 5.
+        return recordRequest(db, candidate.offerId, responseType, versionNumber, text, candidateName, nowIso);
       });
     } catch (err) {
       console.error('Offer acceptance failed and was rolled back:', err);

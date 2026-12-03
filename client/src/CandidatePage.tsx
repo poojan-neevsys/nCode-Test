@@ -19,6 +19,8 @@ type OfferState = { status: 'loading' } | { status: 'ready'; offer: CandidateOff
 const NOT_SET = 'Not set';
 const REVISING_MESSAGE = 'HR is revising your offer. You will get an email when it is ready.';
 const CANNOT_RESPOND_MESSAGE = 'This offer cannot be responded to right now';
+// AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 4: shown while HR reviews a request.
+const WAITING_MESSAGE = 'Waiting for HR to review your request';
 const CONFIRM_ID = 'accept-offer-confirm';
 
 // AB#1234 (story: Candidate accepts the current offer version), criterion 4: messages for a refused acceptance.
@@ -276,6 +278,167 @@ function DeclineOffer({ offer, onDeclined }: DeclineOfferProps) {
   );
 }
 
+// AB#1234 (story: Candidate requests corrections or accepts with conditions), criteria 3 to 6: the request's type decides its
+// wording. Corrections and conditional acceptance are not a final acceptance; HR decides what happens next.
+type RequestKind = 'corrections' | 'conditional';
+
+const REQUEST_TEXT_MAX_LENGTH = 2000;
+
+const REQUEST_COPY: Record<RequestKind, { open: string; heading: string; label: string; error: string }> = {
+  corrections: {
+    open: 'Request corrections',
+    heading: 'Request corrections',
+    label: 'What needs to be corrected (required)',
+    error: 'Describe the corrections you need.',
+  },
+  conditional: {
+    open: 'Accept with conditions',
+    heading: 'Accept with conditions',
+    label: 'Your conditions (required)',
+    error: 'Describe the conditions you want to attach to your acceptance.',
+  },
+};
+
+// AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 3: messages for a refused request.
+function requestFailureMessage(status: number, error: string | undefined): string {
+  if (status === 409 && error === 'STALE_VERSION') {
+    return 'This offer has changed since you opened it. Refresh the page to see the current version.';
+  }
+  if (status === 409) {
+    return 'This offer can no longer be responded to.';
+  }
+  if (status === 400) {
+    return `Enter 1 to ${REQUEST_TEXT_MAX_LENGTH} characters.`;
+  }
+  return 'Your request could not be sent. Try again.';
+}
+
+interface RequestOfferProps {
+  offer: CandidateOffer;
+  kind: RequestKind;
+  onSent: (offer: CandidateOffer) => void;
+}
+
+// AB#1234 (story: Candidate requests corrections or accepts with conditions), criteria 1 to 3 and 6: the button opens a modal
+// dialog with a labelled text field and a character counter. Confirm sends the request; the server checks the text again.
+function RequestOffer({ offer, kind, onSent }: RequestOfferProps) {
+  const copy = REQUEST_COPY[kind];
+  const textId = `${kind}-offer-text`;
+  const counterId = `${kind}-offer-text-counter`;
+  const errorId = `${kind}-offer-text-error`;
+  const headingId = `${kind}-offer-heading`;
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const openButtonRef = useRef<HTMLButtonElement>(null);
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const versionNumber = offer.version.number;
+  const textLength = Array.from(text.trim()).length;
+
+  function openDialog() {
+    setText('');
+    setError('');
+    dialogRef.current?.showModal();
+    textRef.current?.focus();
+  }
+
+  function closeDialog() {
+    dialogRef.current?.close();
+  }
+
+  function handleDialogClose() {
+    openButtonRef.current?.focus();
+  }
+
+  async function submitRequest() {
+    if (busy) {
+      return;
+    }
+    const value = text.trim();
+    if (value.length === 0) {
+      setError(copy.error);
+      textRef.current?.focus();
+      return;
+    }
+    if (Array.from(value).length > REQUEST_TEXT_MAX_LENGTH) {
+      setError(`Text must be at most ${REQUEST_TEXT_MAX_LENGTH} characters.`);
+      textRef.current?.focus();
+      return;
+    }
+    setBusy(true);
+    setError('');
+    let failure = 'Your request could not be sent because the connection failed. Try again.';
+    try {
+      const res = await fetch('/api/candidate/offer/response', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: kind, versionNumber, text: value }),
+      });
+      const data = (await res.json().catch(() => null)) as (Partial<CandidateOffer> & { error?: string }) | null;
+      if (res.ok && data && data.terms && data.version && typeof data.letterText === 'string') {
+        setBusy(false);
+        closeDialog();
+        onSent(data as CandidateOffer);
+        return;
+      }
+      failure = requestFailureMessage(res.status, data?.error);
+    } catch {
+      // The connection failed; the message above is shown.
+    }
+    setBusy(false);
+    setError(failure);
+    textRef.current?.focus();
+  }
+
+  return (
+    <>
+      <p>
+        <button type="button" ref={openButtonRef} onClick={openDialog}>
+          {copy.open}
+        </button>
+      </p>
+      <dialog ref={dialogRef} aria-labelledby={headingId} onClose={handleDialogClose}>
+        <h2 id={headingId}>{copy.heading}</h2>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submitRequest();
+          }}
+          noValidate
+        >
+          <p>
+            <label htmlFor={textId}>{copy.label}</label>
+            <br />
+            <textarea
+              id={textId}
+              ref={textRef}
+              rows={5}
+              cols={50}
+              value={text}
+              disabled={busy}
+              aria-required="true"
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? `${counterId} ${errorId}` : counterId}
+              onChange={(event) => setText(event.target.value)}
+            />
+          </p>
+          <p id={counterId}>{`${textLength} of ${REQUEST_TEXT_MAX_LENGTH} characters`}</p>
+          {error && <p id={errorId} role="alert">{error}</p>}
+          <p>
+            <button type="submit" disabled={busy}>
+              Confirm
+            </button>{' '}
+            <button type="button" onClick={closeDialog} disabled={busy}>
+              Cancel
+            </button>
+          </p>
+        </form>
+      </dialog>
+    </>
+  );
+}
+
 function OfferDetails({ offer, onAccepted }: { offer: CandidateOffer; onAccepted: (offer: CandidateOffer) => void }) {
   const { terms, version } = offer;
   const releasedDate = version.releasedAt.slice(0, 10);
@@ -290,6 +453,9 @@ function OfferDetails({ offer, onAccepted }: { offer: CandidateOffer; onAccepted
     statusMessage = `You accepted this offer on ${acceptedDate}`;
   } else if (declinedDate !== null) {
     statusMessage = `You declined this offer on ${declinedDate}`;
+  } else if (offer.status === 'corrections_requested' || offer.status === 'conditionally_accepted') {
+    // AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 4.
+    statusMessage = WAITING_MESSAGE;
   } else if (!offer.isCurrent) {
     statusMessage = REVISING_MESSAGE;
   } else if (!offer.canRespond) {
@@ -334,6 +500,9 @@ function OfferDetails({ offer, onAccepted }: { offer: CandidateOffer; onAccepted
       </p>
       {offer.canRespond && <AcceptOffer offer={offer} onAccepted={handleResponded} />}
       {offer.canRespond && <DeclineOffer offer={offer} onDeclined={handleResponded} />}
+      {/* AB#1234 (story: Candidate requests corrections or accepts with conditions), criteria 1 to 3 and 6. */}
+      {offer.canRespond && <RequestOffer offer={offer} kind="corrections" onSent={handleResponded} />}
+      {offer.canRespond && <RequestOffer offer={offer} kind="conditional" onSent={handleResponded} />}
     </section>
   );
 }

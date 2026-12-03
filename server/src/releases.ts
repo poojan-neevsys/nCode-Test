@@ -156,6 +156,28 @@ export function readLatestDecline(db: DatabaseSync, offerId: number): OfferAccep
   return readLatestResponse(db, offerId, 'decline');
 }
 
+// AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 7: the candidate's latest request
+// (corrections or conditional acceptance) with its type, version, text and time, or null.
+export interface CandidateRequest extends OfferAcceptance {
+  type: 'corrections' | 'conditional';
+}
+
+export function readLatestCandidateRequest(db: DatabaseSync, offerId: number): CandidateRequest | null {
+  const row = db
+    .prepare(
+      `SELECT type, version_number, text, responded_at FROM offer_responses
+       WHERE offer_id = ? AND type IN ('corrections', 'conditional')
+       ORDER BY id DESC
+       LIMIT 1`,
+    )
+    .get(offerId) as unknown as
+    | { type: 'corrections' | 'conditional'; version_number: number; text: string | null; responded_at: string }
+    | undefined;
+  return row
+    ? { type: row.type, versionNumber: row.version_number, text: row.text, respondedAt: row.responded_at }
+    : null;
+}
+
 // Criterion 8 (status page): the delivery status of the notification of the latest invitation, or null before release.
 export function readInvitationStatus(db: DatabaseSync, offerId: number): NotificationStatus | null {
   const row = db

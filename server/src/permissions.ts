@@ -26,6 +26,13 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, readonly Role[]>> = {
   'GET /api/requisitions': ['hr_admin', 'approver'],
   // AB#1234 audit log story, criterion 3: hr_admin and sys_admin read the audit log; approver is refused.
   'GET /api/audit': ['hr_admin', 'sys_admin'],
+  // AB#1234 (story: Maintain offer letter templates and preview the letter), criteria 3 and 4: sys_admin maintains
+  // templates; hr_admin and approver read active templates only (the handler filters the list by role).
+  'GET /api/templates': ['hr_admin', 'approver', 'sys_admin'],
+  'POST /api/templates': ['sys_admin'],
+  'PUT /api/templates/:id': ['sys_admin'],
+  // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 5: the letter for an offer.
+  'GET /api/offers/:id/preview': ['hr_admin', 'approver'],
 };
 
 // Pages a role may open. "/" is always visible to every valid role.
@@ -37,6 +44,8 @@ export const PAGE_PERMISSIONS: ReadonlyArray<{ path: string; roles: readonly Rol
   { path: '/offers/:id', roles: ['hr_admin', 'approver'] },
   // AB#1234 audit log story, criterion 7: sys_admin looks up the audit log by offer id.
   { path: '/audit', roles: ['sys_admin'] },
+  // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 8: sys_admin maintains templates.
+  { path: '/templates', roles: ['sys_admin'] },
 ];
 
 export function isRole(value: unknown): value is Role {

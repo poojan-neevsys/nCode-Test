@@ -10,6 +10,7 @@ import {
   type Compensation,
 } from './compensation';
 import type { Role } from './permissions';
+import { formatAmount, formatJoiningDate, renderTemplate, type PlaceholderValues } from './templates';
 
 // AB#1234 (story: HR Admin creates and saves a draft offer).
 
@@ -26,6 +27,8 @@ type OfferRow = {
   requisition_number: string | null;
   requisition_job_title: string | null;
   requisition_department: string | null;
+  // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 4: the chosen template, or null.
+  template_id: number | null;
   // AB#1234 (story: Record annual compensation that only permitted roles can see): AES-256-GCM text, never returned by lists.
   compensation_encrypted: string | null;
   created_at: string;
@@ -44,6 +47,7 @@ type OfferInput = {
   joiningDate: string | null;
   managerId: number | null;
   requisitionId: number | null;
+  templateId: number | null;
 };
 
 // AB#1234, criterion 3 (assumed field formats, DR-001 open).
@@ -52,6 +56,8 @@ const EMAIL_MAX_LENGTH = 254;
 const MANAGER_MESSAGE = 'Choose a manager from the list';
 // AB#1234 (story: Link an offer to an open job requisition), criterion 5.
 const REQUISITION_MESSAGE = 'Choose an open requisition from the list';
+// AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 4.
+const TEMPLATE_MESSAGE = 'Choose an active template from the list';
 
 // Every offer read joins the linked requisition so the response can show its number, job title and department.
 const OFFER_SELECT = `SELECT offers.*,
@@ -225,6 +231,31 @@ function readRequisition(raw: unknown, db: DatabaseSync): FieldResult<number | n
   return requisition ? ok<number | null>(id) : fail<number | null>(REQUISITION_MESSAGE);
 }
 
+// AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 4: null or blank removes the
+// template. Any other value must be the id of an active template. Otherwise nothing is stored.
+function readTemplate(raw: unknown, db: DatabaseSync): FieldResult<number | null> {
+  if (raw === undefined || raw === null) {
+    return ok(null);
+  }
+  let id: number;
+  if (typeof raw === 'number') {
+    id = raw;
+  } else if (typeof raw === 'string') {
+    const text = raw.trim();
+    if (text.length === 0) {
+      return ok(null);
+    }
+    id = /^\d+$/.test(text) ? Number(text) : NaN;
+  } else {
+    return fail(TEMPLATE_MESSAGE);
+  }
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    return fail(TEMPLATE_MESSAGE);
+  }
+  const template = db.prepare('SELECT id FROM templates WHERE id = ? AND active = 1').get(id);
+  return template ? ok<number | null>(id) : fail<number | null>(TEMPLATE_MESSAGE);
+}
+
 // AB#1234, criteria 2 and 4: on create every field is read from the body. On save, a field missing
 // from the body keeps its stored value. Errors are keyed by field name.
 function resolveOffer(
@@ -246,6 +277,11 @@ function resolveOffer(
   const requisitionId = has('requisitionId')
     ? readRequisition(body.requisitionId, db)
     : ok<number | null>(existing?.requisition_id ?? null);
+  // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 4: a template already stored is kept
+  // when the body does not send templateId.
+  const templateId = has('templateId')
+    ? readTemplate(body.templateId, db)
+    : ok<number | null>(existing?.template_id ?? null);
 
   const errors: FieldErrors = {};
   if (!firstName.ok) errors.firstName = firstName.message;
@@ -255,6 +291,7 @@ function resolveOffer(
   if (!joiningDate.ok) errors.joiningDate = joiningDate.message;
   if (!managerId.ok) errors.managerId = managerId.message;
   if (!requisitionId.ok) errors.requisitionId = requisitionId.message;
+  if (!templateId.ok) errors.templateId = templateId.message;
 
   if (
     !firstName.ok ||
@@ -263,7 +300,8 @@ function resolveOffer(
     !phone.ok ||
     !joiningDate.ok ||
     !managerId.ok ||
-    !requisitionId.ok
+    !requisitionId.ok ||
+    !templateId.ok
   ) {
     return { errors };
   }
@@ -277,6 +315,7 @@ function resolveOffer(
       joiningDate: joiningDate.value,
       managerId: managerId.value,
       requisitionId: requisitionId.value,
+      templateId: templateId.value,
     },
   };
 }
@@ -334,6 +373,8 @@ function offerSnapshot(input: OfferInput): AuditState {
     joiningDate: input.joiningDate,
     managerId: input.managerId,
     requisitionId: input.requisitionId,
+    // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 4: templateId is audited like the other fields.
+    templateId: input.templateId,
   };
 }
 
@@ -346,6 +387,7 @@ function rowSnapshot(row: OfferRow): AuditState {
     joiningDate: row.joining_date,
     managerId: row.manager_id,
     requisitionId: row.requisition_id,
+    templateId: row.template_id,
   };
 }
 
@@ -360,6 +402,8 @@ function toOfferResponse(row: OfferRow) {
     joiningDate: row.joining_date,
     managerId: row.manager_id,
     requisitionId: row.requisition_id,
+    // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 4: null when no template is chosen.
+    templateId: row.template_id,
     // AB#1234 (story: Link an offer to an open job requisition), criterion 4: null when no requisition is linked.
     requisition:
       row.requisition_id === null
@@ -420,8 +464,8 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
       id = runInTransaction(db, () => {
         const result = db
           .prepare(
-            `INSERT INTO offers (status, first_name, last_name, email, phone, joining_date, manager_id, requisition_id, created_at, updated_at)
-             VALUES ('draft', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO offers (status, first_name, last_name, email, phone, joining_date, manager_id, requisition_id, template_id, created_at, updated_at)
+             VALUES ('draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             input.firstName,
@@ -431,6 +475,7 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
             input.joiningDate,
             input.managerId,
             input.requisitionId,
+            input.templateId,
             now,
             now,
           );
@@ -479,7 +524,7 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
       runInTransaction(db, () => {
         db.prepare(
           `UPDATE offers
-           SET first_name = ?, last_name = ?, email = ?, phone = ?, joining_date = ?, manager_id = ?, requisition_id = ?, updated_at = ?
+           SET first_name = ?, last_name = ?, email = ?, phone = ?, joining_date = ?, manager_id = ?, requisition_id = ?, template_id = ?, updated_at = ?
            WHERE id = ?`,
         ).run(
           input.firstName,
@@ -489,6 +534,7 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
           input.joiningDate,
           input.managerId,
           input.requisitionId,
+          input.templateId,
           updatedAt,
           id,
         );
@@ -553,5 +599,42 @@ export function registerOfferRoutes(app: express.Express, db: DatabaseSync, comp
       return;
     }
     res.status(200).json({ id, compensation: value });
+  });
+
+  // AB#1234 (story: Maintain offer letter templates and preview the letter), criteria 5 and 6: hr_admin and approver.
+  // Every placeholder is filled from the offer; placeholders with no value are listed in missing.
+  registerStaffRoute(app, 'GET', '/api/offers/:id/preview', (req, res) => {
+    const id = parseOfferId(req.params.id);
+    const row = id === null ? undefined : findOffer(db, id);
+    if (!row) {
+      res.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    const template =
+      row.template_id === null
+        ? undefined
+        : (db.prepare('SELECT body FROM templates WHERE id = ?').get(row.template_id) as { body: string } | undefined);
+    if (!template) {
+      res.status(409).json({ error: 'NO_TEMPLATE' });
+      return;
+    }
+    const manager =
+      row.manager_id === null
+        ? undefined
+        : (db.prepare('SELECT name FROM managers WHERE id = ?').get(row.manager_id) as { name: string } | undefined);
+    const compensation = readCompensation(row, compensationKey);
+    const values: PlaceholderValues = {
+      firstName: row.first_name,
+      lastName: row.last_name,
+      jobTitle: row.requisition_job_title,
+      department: row.requisition_department,
+      requisitionNumber: row.requisition_number,
+      joiningDate: row.joining_date === null ? null : formatJoiningDate(row.joining_date),
+      managerName: manager?.name ?? null,
+      annualAmount: compensation === null ? null : formatAmount(compensation.annualAmount),
+      currency: compensation === null ? null : compensation.currency,
+    };
+    const { text, missing } = renderTemplate(template.body, values);
+    res.status(200).json({ text, missing });
   });
 }

@@ -81,9 +81,28 @@ export interface Offer {
   managerId: number | null;
   requisitionId: number | null;
   requisition: RequisitionSummary | null;
+  // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 4: null when no template is chosen.
+  templateId: number | null;
   compensation?: Compensation | null;
   createdAt: string;
   updatedAt: string;
+}
+
+// AB#1234 (story: Maintain offer letter templates and preview the letter), criteria 1 to 4: returned by GET /api/templates.
+// hr_admin and approver receive active templates only.
+export interface Template {
+  id: number;
+  name: string;
+  body: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 5: returned by GET /api/offers/:id/preview.
+export interface LetterPreview {
+  text: string;
+  missing: string[];
 }
 
 export interface OfferWarning {

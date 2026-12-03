@@ -3,12 +3,14 @@ import { ROLES, fetchMe, getStoredRole, isRole, storeRole, type Me, type Role } 
 import { OfferForm } from './OfferForm';
 import { OffersListPage } from './OffersListPage';
 import { AuditPage } from './AuditPage';
+import { TemplatesPage } from './TemplatesPage';
 
 const PAGE_LABELS: Record<string, string> = {
   '/': 'Home',
   '/offers': 'Offers',
   '/offers/new': 'New offer',
   '/audit': 'Audit log',
+  '/templates': 'Templates',
 };
 
 type LoadState = 'loading' | 'ready' | 'error';
@@ -98,6 +100,10 @@ export default function App() {
     // AB#1234 audit log story, criterion 7: the audit lookup page is shown only when /api/me lists it.
     if (path === '/audit') {
       return <AuditPage role={role} />;
+    }
+    // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 8: shown only when /api/me lists it.
+    if (path === '/templates') {
+      return <TemplatesPage role={role} />;
     }
     if (path === '/offers/new') {
       return <OfferForm key="new-offer" role={role} offerId={null} navigate={navigate} />;

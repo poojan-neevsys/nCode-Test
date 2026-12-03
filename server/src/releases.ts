@@ -178,6 +178,58 @@ export function readLatestCandidateRequest(db: DatabaseSync, offerId: number): C
     : null;
 }
 
+// AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criterion 7: every candidate
+// request of the offer, newest first, with HR's decision on it (null until decided).
+export interface CandidateRequestDecision {
+  decision: 'revise' | 'keep';
+  note: string;
+  role: string;
+  decidedAt: string;
+}
+
+export interface CandidateRequestRecord extends CandidateRequest {
+  id: number;
+  decision: CandidateRequestDecision | null;
+}
+
+interface CandidateRequestRecordRow {
+  id: number;
+  type: 'corrections' | 'conditional';
+  version_number: number;
+  text: string | null;
+  responded_at: string;
+  decision: 'revise' | 'keep' | null;
+  note: string | null;
+  role: string | null;
+  decided_at: string | null;
+}
+
+export function listCandidateRequests(db: DatabaseSync, offerId: number): CandidateRequestRecord[] {
+  const rows = db
+    .prepare(
+      `SELECT offer_responses.id AS id, offer_responses.type AS type, offer_responses.version_number AS version_number,
+         offer_responses.text AS text, offer_responses.responded_at AS responded_at,
+         offer_response_decisions.decision AS decision, offer_response_decisions.note AS note,
+         offer_response_decisions.role AS role, offer_response_decisions.decided_at AS decided_at
+       FROM offer_responses
+       LEFT JOIN offer_response_decisions ON offer_response_decisions.response_id = offer_responses.id
+       WHERE offer_responses.offer_id = ? AND offer_responses.type IN ('corrections', 'conditional')
+       ORDER BY offer_responses.id DESC`,
+    )
+    .all(offerId) as unknown as CandidateRequestRecordRow[];
+  return rows.map((row) => ({
+    id: row.id,
+    type: row.type,
+    versionNumber: row.version_number,
+    text: row.text,
+    respondedAt: row.responded_at,
+    decision:
+      row.decision === null || row.note === null || row.role === null || row.decided_at === null
+        ? null
+        : { decision: row.decision, note: row.note, role: row.role, decidedAt: row.decided_at },
+  }));
+}
+
 // Criterion 8 (status page): the delivery status of the notification of the latest invitation, or null before release.
 export function readInvitationStatus(db: DatabaseSync, offerId: number): NotificationStatus | null {
   const row = db

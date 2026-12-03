@@ -18,6 +18,7 @@ import {
   invitationLink,
   INVITATION_EVENT,
   INVITATION_SUBJECT,
+  listCandidateRequests,
   listOfferVersions,
   readInvitationStatus,
   readLatestAcceptance,
@@ -717,6 +718,9 @@ export function registerOfferRoutes(
       // AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 7: the candidate's latest
       // request (corrections or conditional acceptance), or null.
       candidateRequest: readLatestCandidateRequest(db, row.id),
+      // AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criterion 7: every request
+      // of the offer, newest first, with HR's decision on each (null until decided).
+      candidateRequests: listCandidateRequests(db, row.id),
     });
   });
 
@@ -1183,4 +1187,143 @@ export function registerOfferRoutes(
     const row = findOffer(db, id) as OfferRow;
     res.status(201).json({ ...toOfferResponse(row), invitationStatus: readInvitationStatus(db, id) });
   });
+
+  // AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criteria 1 to 6.
+  // Checks run in this order: ids (404), body (400), offer status (409 NOT_ALLOWED), latest request (409 NOT_LATEST).
+  // The status change, the superseded version (revise only), the decision, its audit entry and the candidate's
+  // notification share one transaction. Nothing is saved when a check fails.
+  type DecisionKind = 'revise' | 'keep';
+  // Criterion 4: the offer status each decision leads to. Only HR moves it; a conditional acceptance is never accepted here.
+  const DECISION_STATUS: Record<DecisionKind, string> = { revise: 'draft', keep: 'released' };
+  // Criterion 1: the offer statuses in which a candidate request awaits HR's decision.
+  const PENDING_REQUEST_STATUSES: readonly string[] = ['corrections_requested', 'conditionally_accepted'];
+  // Criterion 1: the note is 1 to 1000 characters after trimming.
+  const DECISION_NOTE_MAX_LENGTH = 1000;
+
+  registerStaffRoute(app, 'POST', '/api/offers/:id/responses/:responseId/decision', (req, res) => {
+    const role = res.locals.role as Role;
+    const id = parseOfferId(req.params.id);
+    const responseId = parseOfferId(req.params.responseId);
+    const existing = id === null ? undefined : findOffer(db, id);
+    // A response that belongs to another offer is not found.
+    const response =
+      id === null || responseId === null
+        ? undefined
+        : (db
+            .prepare('SELECT version_number FROM offer_responses WHERE id = ? AND offer_id = ?')
+            .get(responseId, id) as unknown as { version_number: number } | undefined);
+    if (id === null || responseId === null || !existing || !response) {
+      res.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+
+    const body = requestBody(req);
+    const rawDecision = body.decision;
+    const decision: DecisionKind | null = rawDecision === 'revise' || rawDecision === 'keep' ? rawDecision : null;
+    const note = readDecisionNote(body.note, DECISION_NOTE_MAX_LENGTH);
+    const errors: FieldErrors = {};
+    if (decision === null) {
+      errors.decision = 'Choose revise or keep';
+    }
+    if (note === null) {
+      errors.note = `Enter a note of 1 to ${DECISION_NOTE_MAX_LENGTH} characters`;
+    }
+    if (decision === null || note === null) {
+      res.status(400).json({ error: 'VALIDATION', errors });
+      return;
+    }
+
+    if (!PENDING_REQUEST_STATUSES.includes(existing.status)) {
+      res.status(409).json({ error: 'NOT_ALLOWED', status: existing.status });
+      return;
+    }
+    const latest = db
+      .prepare('SELECT id FROM offer_responses WHERE offer_id = ? ORDER BY id DESC LIMIT 1')
+      .get(id) as unknown as { id: number } | undefined;
+    if (!latest || latest.id !== responseId) {
+      res.status(409).json({ error: 'NOT_LATEST' });
+      return;
+    }
+
+    const toStatus = DECISION_STATUS[decision];
+    const nowIso = new Date().toISOString();
+    const updatedAt = nextTimestamp(existing.updated_at);
+    let saved: boolean;
+    try {
+      // AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criteria 2 to 5.
+      saved = runInTransaction(db, () => {
+        // The guard means a status change, or a newer request made in the meantime, is not overwritten.
+        const result = db
+          .prepare(
+            `UPDATE offers SET status = ?, updated_at = ?
+             WHERE id = ? AND status = ?
+               AND EXISTS (SELECT 1 FROM offer_responses WHERE id = ? AND offer_id = ?)
+               AND NOT EXISTS (SELECT 1 FROM offer_responses WHERE offer_id = ? AND id > ?)`,
+          )
+          .run(toStatus, updatedAt, id, existing.status, responseId, id, id, responseId);
+        if (Number(result.changes) !== 1) {
+          return false;
+        }
+        // Criterion 2: revise makes the current version superseded, so the candidate sees it read-only.
+        if (decision === 'revise') {
+          db.prepare("UPDATE offer_versions SET status = 'superseded' WHERE offer_id = ? AND status = 'current'").run(id);
+        }
+        db.prepare(
+          `INSERT INTO offer_response_decisions (response_id, offer_id, decision, note, role, decided_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).run(responseId, id, decision, note, role, nowIso);
+        addAuditEntry(db, {
+          entityType: 'offer',
+          entityId: id,
+          action: 'status_changed',
+          actor: role,
+          offerVersion: response.version_number,
+          before: { status: existing.status },
+          // The note is not audited; the decision and status are.
+          after: { status: toStatus, decision },
+        });
+        // Criteria 2 and 3: the candidate is told about the decision. The keep note is HR's text, as typed.
+        if (decision === 'revise') {
+          queueInvitationNotification(db, {
+            recipientValue: existing.email,
+            event: 'offer_being_updated',
+            subject: 'Your offer is being updated',
+            body: `Hello ${existing.first_name},\n\nYour offer is being updated. You will receive a new invitation when the updated offer is released.`,
+          });
+        } else {
+          queueInvitationNotification(db, {
+            recipientValue: existing.email,
+            event: 'offer_request_reviewed',
+            subject: 'HR reviewed your request',
+            body: `HR reviewed your request: ${note}`,
+          });
+        }
+        return true;
+      });
+    } catch (err) {
+      console.error('Offer decision failed and was rolled back:', err);
+      res.status(500).json({ error: 'INTERNAL' });
+      return;
+    }
+    if (!saved) {
+      const current = findOffer(db, id);
+      res.status(409).json({ error: 'NOT_ALLOWED', status: current?.status ?? existing.status });
+      return;
+    }
+    const row = findOffer(db, id) as OfferRow;
+    res.status(200).json({ ...toOfferResponse(row), candidateRequests: listCandidateRequests(db, id) });
+  });
+}
+
+// AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criterion 1: the note is
+// 1 to 1000 characters after trimming. Returns the trimmed note, or null when it is missing, blank or too long.
+function readDecisionNote(raw: unknown, maxLength: number): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const value = raw.trim();
+  if (value.length === 0 || Array.from(value).length > maxLength) {
+    return null;
+  }
+  return value;
 }

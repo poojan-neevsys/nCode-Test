@@ -4,6 +4,7 @@ import {
   readJson,
   sendJson,
   type CandidateDeclineSummary,
+  type CandidateRequestRecord,
   type CandidateRequestSummary,
   type CandidateResponseSummary,
   type Compensation,
@@ -373,6 +374,8 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
   const [candidateDecline, setCandidateDecline] = useState<CandidateDeclineSummary | null>(null);
   // AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 7: the candidate's request, or null.
   const [candidateRequest, setCandidateRequest] = useState<CandidateRequestSummary | null>(null);
+  // AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criterion 7: every request with its decision.
+  const [candidateRequests, setCandidateRequests] = useState<CandidateRequestRecord[]>([]);
   const [loadState, setLoadState] = useState<LoadState>(isNew ? 'ready' : 'loading');
   const [requisition, setRequisition] = useState<RequisitionSummary | null>(null);
   // AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 6: from GET /api/offers/:id.
@@ -484,6 +487,7 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
         setCandidateResponse(offer.candidateResponse ?? null);
         setCandidateDecline(offer.candidateDecline ?? null);
         setCandidateRequest(offer.candidateRequest ?? null);
+        setCandidateRequests(offer.candidateRequests ?? []);
         setSavedDraft(draftKey(toFormValues(offer), offer.requisition, stored));
         setLoadState('ready');
       })
@@ -683,11 +687,16 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
           hasUnsavedEdits={hasUnsavedEdits}
           currentVersion={currentVersion}
           invitationStatus={invitationStatus}
+          candidateRequests={candidateRequests}
           onChanged={(changed) => {
             setOfferStatus(changed.status);
             setReviewComment(changed.reviewComment ?? null);
             setCurrentVersion(changed.currentVersion ?? null);
             setInvitationStatus(changed.invitationStatus ?? null);
+            // Only the decision route returns the request list; other actions leave it unchanged.
+            if (changed.candidateRequests) {
+              setCandidateRequests(changed.candidateRequests);
+            }
             // The audit section reloads so the status_changed entry appears.
             setAuditVersion((version) => version + 1);
           }}

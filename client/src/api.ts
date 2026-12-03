@@ -149,6 +149,32 @@ export async function fetchAuditEntries(role: Role, offerId: number): Promise<Au
   return data.items;
 }
 
+// Notifications story, criterion 7: returned by GET /api/notifications (sys_admin). The body is never sent.
+export interface NotificationItem {
+  id: number;
+  recipientType: 'candidate_email' | 'staff_role';
+  recipientValue: string;
+  event: string;
+  subject: string;
+  status: 'queued' | 'sent' | 'failed';
+  attempts: number;
+  lastError: string | null;
+  nextAttemptAt: string;
+  createdAt: string;
+  sentAt: string | null;
+  updatedAt: string;
+}
+
+export async function fetchNotifications(role: Role, status: string): Promise<NotificationItem[]> {
+  const query = status ? `?status=${encodeURIComponent(status)}` : '';
+  const res = await apiFetch(`/api/notifications${query}`, role);
+  if (!res.ok) {
+    throw new Error(`GET /api/notifications failed with status ${res.status}`);
+  }
+  const data = (await res.json()) as { items: NotificationItem[] };
+  return data.items;
+}
+
 export function sendJson(path: string, role: Role, method: 'POST' | 'PUT', body: unknown): Promise<Response> {
   return fetch(path, {
     method,

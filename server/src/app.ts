@@ -7,6 +7,7 @@ import { registerStaffRoute } from './auth';
 import { registerOfferRoutes } from './offers';
 import { registerRequisitionRoutes } from './requisitions';
 import { registerTemplateRoutes } from './templates';
+import { registerNotificationRoutes } from './notification-routes';
 import { pagesForRole, type Role } from './permissions';
 import { listAuditEntries } from './audit';
 import { DEV_COMPENSATION_KEY } from './compensation';
@@ -94,6 +95,9 @@ export function createApp({
 
   // AB#1234 (story: Maintain offer letter templates and preview the letter), criteria 1 to 4: templates.
   registerTemplateRoutes(app, db);
+
+  // Notifications story, criteria 6 to 8: notification list for sys_admin and the dev mailbox.
+  registerNotificationRoutes(app, db);
 
   // Unknown /api/ paths return a JSON 404 and never fall through to the client.
   app.use('/api', (_req, res) => {

@@ -5,6 +5,7 @@ export interface AppConfig {
   port: number;
   databasePath: string;
   compensationKey: Buffer;
+  notifyTransport: string;
 }
 
 const DEFAULT_PORT = 3000;
@@ -40,7 +41,20 @@ function loadCompensationKey(env: NodeJS.ProcessEnv): Buffer {
   return DEV_COMPENSATION_KEY;
 }
 
-// Reads PORT, DATABASE_PATH and COMPENSATION_KEY from environment variables (see .env.example).
+// Notifications story, criterion 6: NOTIFY_TRANSPORT unset or "dev" selects the dev transport. Any other value stops startup
+// and the message names the value.
+const SUPPORTED_NOTIFY_TRANSPORTS = ['dev'];
+
+function loadNotifyTransport(env: NodeJS.ProcessEnv): string {
+  const raw = env.NOTIFY_TRANSPORT?.trim();
+  const name = raw ? raw : 'dev';
+  if (!SUPPORTED_NOTIFY_TRANSPORTS.includes(name)) {
+    throw new Error(`NOTIFY_TRANSPORT "${name}" is not supported; use dev or leave it unset`);
+  }
+  return name;
+}
+
+// Reads PORT, DATABASE_PATH, COMPENSATION_KEY and NOTIFY_TRANSPORT from environment variables (see .env.example).
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const rawPort = env.PORT?.trim();
   let port = DEFAULT_PORT;
@@ -54,5 +68,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
   const databasePath = path.resolve(env.DATABASE_PATH?.trim() || DEFAULT_DATABASE_PATH);
   const compensationKey = loadCompensationKey(env);
-  return { port, databasePath, compensationKey };
+  const notifyTransport = loadNotifyTransport(env);
+  return { port, databasePath, compensationKey, notifyTransport };
 }

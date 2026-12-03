@@ -1,6 +1,7 @@
 import { createApp } from './app';
 import { loadConfig } from './config';
 import { applyMigrations, openDatabase } from './db';
+import { createTransport, startDeliveryWorker } from './notifications';
 
 function main(): void {
   const config = loadConfig();
@@ -10,6 +11,9 @@ function main(): void {
   if (applied.length > 0) {
     console.log(`Applied migrations: ${applied.join(', ')}`);
   }
+
+  // Notifications story, criterion 3: the delivery worker runs every 5 seconds while the server runs.
+  startDeliveryWorker(db, createTransport(config.notifyTransport, db));
 
   const app = createApp({ db, compensationKey: config.compensationKey });
   app.listen(config.port, () => {

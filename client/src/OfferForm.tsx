@@ -376,6 +376,9 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
   const [candidateRequest, setCandidateRequest] = useState<CandidateRequestSummary | null>(null);
   // AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criterion 7: every request with its decision.
   const [candidateRequests, setCandidateRequests] = useState<CandidateRequestRecord[]>([]);
+  // AB#1234 (story: Freeze and resume an offer with a reason), criterion 7: the frozen flag and its reason, shown as a banner.
+  const [frozen, setFrozen] = useState(false);
+  const [frozenReason, setFrozenReason] = useState<string | null>(null);
   const [loadState, setLoadState] = useState<LoadState>(isNew ? 'ready' : 'loading');
   const [requisition, setRequisition] = useState<RequisitionSummary | null>(null);
   // AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 6: from GET /api/offers/:id.
@@ -401,7 +404,9 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
 
   // AB#1234, criterion 4: only hr_admin can save, and only while the offer is a draft.
   // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 5: changes_requested is editable too.
-  const canEdit = role === 'hr_admin' && (isNew || offerStatus === 'draft' || offerStatus === 'changes_requested');
+  // AB#1234 (story: Freeze and resume an offer with a reason), criterion 3: a frozen offer cannot be edited.
+  const canEdit =
+    role === 'hr_admin' && !frozen && (isNew || offerStatus === 'draft' || offerStatus === 'changes_requested');
 
   useEffect(() => {
     let cancelled = false;
@@ -488,6 +493,8 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
         setCandidateDecline(offer.candidateDecline ?? null);
         setCandidateRequest(offer.candidateRequest ?? null);
         setCandidateRequests(offer.candidateRequests ?? []);
+        setFrozen(offer.frozen === true);
+        setFrozenReason(offer.frozenReason ?? null);
         setSavedDraft(draftKey(toFormValues(offer), offer.requisition, stored));
         setLoadState('ready');
       })
@@ -642,6 +649,12 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
       </p>
       <h1>{isNew ? 'New offer' : `Offer ${offerId}`}</h1>
       {!isNew && offerStatus && <p>Status: {offerStatus}</p>}
+      {/* AB#1234 (story: Freeze and resume an offer with a reason), criterion 7: the banner shows the reason as plain text. */}
+      {frozen && (
+        <p role="status">
+          <strong>{`Frozen: ${frozenReason ?? ''}`}</strong>
+        </p>
+      )}
       {/* AB#1234 (story: Candidate accepts the current offer version), criterion 6: the candidate's acceptance with its version and time. */}
       {candidateResponse && (
         <p>
@@ -688,8 +701,12 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
           currentVersion={currentVersion}
           invitationStatus={invitationStatus}
           candidateRequests={candidateRequests}
+          frozen={frozen}
           onChanged={(changed) => {
             setOfferStatus(changed.status);
+            // AB#1234 (story: Freeze and resume an offer with a reason), criterion 7: every action response carries the flag.
+            setFrozen(changed.frozen === true);
+            setFrozenReason(changed.frozenReason ?? null);
             setReviewComment(changed.reviewComment ?? null);
             setCurrentVersion(changed.currentVersion ?? null);
             setInvitationStatus(changed.invitationStatus ?? null);

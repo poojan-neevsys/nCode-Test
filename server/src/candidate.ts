@@ -186,6 +186,9 @@ export function requireCandidateSession(db: DatabaseSync): express.RequestHandle
 // Built from one version snapshot; it holds no approval comments, audit entries or invitation data.
 export interface CandidateOfferResponse {
   status: string;
+  // AB#1234 (story: Freeze and resume an offer with a reason), criterion 4: true while HR has the offer paused. The reason
+  // is HR's and is not sent to the candidate.
+  frozen: boolean;
   canRespond: boolean;
   // False when no version is current (HR is revising the offer); the latest version is then shown read-only.
   isCurrent: boolean;
@@ -221,8 +224,8 @@ function parseVersionNumber(raw: string): number | null {
 // AB#1234 (story: Candidate views the current offer version), criteria 3 and 4: the current version is shown when there
 // is one, otherwise the latest version. canRespond is true only when the offer is released and the shown version is current.
 function readCandidateOffer(db: DatabaseSync, offerId: number, key: Buffer): CandidateOfferResponse | null {
-  const offer = db.prepare('SELECT status FROM offers WHERE id = ?').get(offerId) as unknown as
-    | { status: string }
+  const offer = db.prepare('SELECT status, frozen FROM offers WHERE id = ?').get(offerId) as unknown as
+    | { status: string; frozen: number }
     | undefined;
   if (!offer) {
     return null;
@@ -243,9 +246,12 @@ function readCandidateOffer(db: DatabaseSync, offerId: number, key: Buffer): Can
   const isCurrent = version.status === 'current';
   const acceptance = readLatestAcceptance(db, offerId);
   const decline = readLatestDecline(db, offerId);
+  const frozen = offer.frozen === 1;
   return {
     status: offer.status,
-    canRespond: isCurrent && offer.status === 'released',
+    // AB#1234 (story: Freeze and resume an offer with a reason), criterion 4: a frozen offer cannot be responded to.
+    frozen,
+    canRespond: isCurrent && offer.status === 'released' && !frozen,
     acceptedAt: acceptance === null ? null : acceptance.respondedAt,
     declinedAt: decline === null ? null : decline.respondedAt,
     isCurrent,
@@ -296,6 +302,7 @@ function readResponseText(raw: unknown, maxLength: number): string | null {
 
 interface OfferStatusRow {
   status: string;
+  frozen: number;
   first_name: string;
   last_name: string;
 }
@@ -322,7 +329,7 @@ function recordAcceptance(
   const updated = db
     .prepare(
       `UPDATE offers SET status = 'accepted', updated_at = ?
-       WHERE id = ? AND status = 'released'
+       WHERE id = ? AND status = 'released' AND frozen = 0
          AND EXISTS (SELECT 1 FROM offer_versions WHERE offer_versions.offer_id = offers.id
            AND offer_versions.version_number = ? AND offer_versions.status = 'current')`,
     )
@@ -372,7 +379,7 @@ function recordDecline(
   const updated = db
     .prepare(
       `UPDATE offers SET status = 'declined', updated_at = ?
-       WHERE id = ? AND status = 'released'
+       WHERE id = ? AND status = 'released' AND frozen = 0
          AND EXISTS (SELECT 1 FROM offer_versions WHERE offer_versions.offer_id = offers.id
            AND offer_versions.version_number = ? AND offer_versions.status = 'current')`,
     )
@@ -440,7 +447,7 @@ function recordRequest(
   const updated = db
     .prepare(
       `UPDATE offers SET status = ?, updated_at = ?
-       WHERE id = ? AND status = 'released'
+       WHERE id = ? AND status = 'released' AND frozen = 0
          AND EXISTS (SELECT 1 FROM offer_versions WHERE offer_versions.offer_id = offers.id
            AND offer_versions.version_number = ? AND offer_versions.status = 'current')`,
     )
@@ -544,10 +551,24 @@ export function registerCandidateRoutes(
   });
 
   // AB#1234 (story: Candidate accepts the current offer version), criteria 1 to 5: the candidate's accept response for the
-  // offer. The body must confirm the acceptance and name the version. Checks run in this order: body (400), version
-  // (409 STALE_VERSION, before the status check), status (409 NOT_ACTIONABLE). A success returns the offer (200).
+  // offer. The body must confirm the acceptance and name the version. Checks run in this order: frozen (409 FROZEN, before
+  // the body is read), body (400), version (409 STALE_VERSION, before the status check), status (409 NOT_ACTIONABLE).
+  // A success returns the offer (200).
   app.post('/api/candidate/offer/response', express.json(), (req, res) => {
     const candidate = res.locals.candidate as CandidateLocals;
+    // AB#1234 (story: Freeze and resume an offer with a reason), criterion 4: every response attempt on a frozen offer
+    // returns 409 FROZEN. This check runs before the body is validated, so an invalid body cannot get a 400 instead.
+    const offer = db
+      .prepare('SELECT status, frozen, first_name, last_name FROM offers WHERE id = ?')
+      .get(candidate.offerId) as unknown as OfferStatusRow | undefined;
+    if (!offer) {
+      res.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    if (offer.frozen === 1) {
+      res.status(409).json({ error: 'FROZEN' });
+      return;
+    }
     const body: unknown = req.body;
     const fields: Record<string, unknown> =
       typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
@@ -584,13 +605,6 @@ export function registerCandidateRoutes(
     // Validated above: the type is one of RESPONSE_TYPES.
     const responseType = fields.type as ResponseType;
 
-    const offer = db
-      .prepare('SELECT status, first_name, last_name FROM offers WHERE id = ?')
-      .get(candidate.offerId) as unknown as OfferStatusRow | undefined;
-    if (!offer) {
-      res.status(404).json({ error: 'NOT_FOUND' });
-      return;
-    }
     // AB#1234, criterion 4: the version check runs before the status check.
     const current = currentVersionNumber(db, candidate.offerId);
     if (current !== versionNumber) {
@@ -627,7 +641,15 @@ export function registerCandidateRoutes(
       return;
     }
     if (!saved) {
-      // Another request changed the offer or the version after the checks above.
+      // Another request changed the offer or the version after the checks above. AB#1234 (story: Freeze and resume an
+      // offer with a reason), criterion 4: an offer frozen in the meantime is answered with FROZEN.
+      const frozenNow = db.prepare('SELECT frozen FROM offers WHERE id = ?').get(candidate.offerId) as unknown as
+        | { frozen: number }
+        | undefined;
+      if (frozenNow?.frozen === 1) {
+        res.status(409).json({ error: 'FROZEN' });
+        return;
+      }
       const latest = currentVersionNumber(db, candidate.offerId);
       if (latest !== versionNumber) {
         res.status(409).json({ error: 'STALE_VERSION', currentVersion: latest });

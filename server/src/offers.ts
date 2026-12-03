@@ -55,6 +55,10 @@ type OfferRow = {
   template_id: number | null;
   // AB#1234 (story: Record annual compensation that only permitted roles can see): AES-256-GCM text, never returned by lists.
   compensation_encrypted: string | null;
+  // AB#1234 (story: Freeze and resume an offer with a reason), criterion 1: 1 when frozen, with the reason and time.
+  frozen: number;
+  frozen_reason: string | null;
+  frozen_at: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -363,6 +367,13 @@ function findOffer(db: DatabaseSync, id: number): OfferRow | undefined {
   return db.prepare(`${OFFER_SELECT} WHERE offers.id = ?`).get(id) as OfferRow | undefined;
 }
 
+// AB#1234 (story: Freeze and resume an offer with a reason), criterion 3: a guarded write that matched no row is re-checked
+// against the current frozen flag, so an offer frozen after the initial read is answered with FROZEN, not a status error.
+function isFrozenNow(db: DatabaseSync, id: number): boolean {
+  const row = db.prepare('SELECT frozen FROM offers WHERE id = ?').get(id) as { frozen: number } | undefined;
+  return row?.frozen === 1;
+}
+
 // AB#1234, criterion 6: emails are compared after Unicode NFC normalization and full Unicode lowercasing
 // (JavaScript toLowerCase). SQLite LOWER() only folds ASCII, so the comparison is done here.
 function foldEmail(email: string): string {
@@ -444,6 +455,10 @@ function toOfferResponse(row: OfferRow) {
     reviewComment: row.review_comment,
     // AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 2: null before release.
     currentVersion: row.current_version,
+    // AB#1234 (story: Freeze and resume an offer with a reason), criterion 7: the frozen flag, reason and time for the banner.
+    frozen: row.frozen === 1,
+    frozenReason: row.frozen === 1 ? row.frozen_reason : null,
+    frozenAt: row.frozen === 1 ? row.frozen_at : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -535,6 +550,40 @@ function isOfferAction(value: unknown): value is OfferAction {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(ACTION_RULES, value);
 }
 
+// AB#1234 (story: Freeze and resume an offer with a reason), criteria 2, 5 and 6: freeze and resume are actions too, but
+// they do not change the status. Both are hr_admin only.
+type FreezeAction = 'freeze' | 'resume';
+function isFreezeAction(value: unknown): value is FreezeAction {
+  return value === 'freeze' || value === 'resume';
+}
+
+// AB#1234 (story: Freeze and resume an offer with a reason), criterion 2 (assumed, Q-013 open): the statuses an offer
+// can be frozen in.
+const FREEZABLE_STATUSES: readonly string[] = [
+  'pending_approval',
+  'approved',
+  'released',
+  'corrections_requested',
+  'conditionally_accepted',
+];
+
+// AB#1234 (story: Freeze and resume an offer with a reason), criterion 2: the reason is 1 to 500 characters after trimming.
+const FREEZE_REASON_MAX_LENGTH = 500;
+function readFreezeReason(raw: unknown): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const value = raw.trim();
+  if (value.length === 0 || Array.from(value).length > FREEZE_REASON_MAX_LENGTH) {
+    return null;
+  }
+  return value;
+}
+
+// AB#1234 (story: Freeze and resume an offer with a reason), criteria 3 and 4: the body every other action, offer or
+// compensation edit, invitation resend and response decision gets while the offer is frozen.
+const FROZEN_BODY = { error: 'FROZEN' } as const;
+
 // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 4: 1 to 1000 characters
 // after trimming when required. Other actions may send a comment, which is checked only for length.
 const COMMENT_MAX_LENGTH = 1000;
@@ -598,7 +647,7 @@ function releaseInTransaction(
   const now = new Date();
   const releasedAt = now.toISOString();
   const result = db
-    .prepare("UPDATE offers SET status = 'released', updated_at = ? WHERE id = ? AND status = 'approved'")
+    .prepare("UPDATE offers SET status = 'released', updated_at = ? WHERE id = ? AND status = 'approved' AND frozen = 0")
     .run(nextTimestamp(existing.updated_at), id);
   if (Number(result.changes) !== 1) {
     return null;
@@ -783,6 +832,11 @@ export function registerOfferRoutes(
       res.status(404).json({ error: 'NOT_FOUND' });
       return;
     }
+    // AB#1234 (story: Freeze and resume an offer with a reason), criterion 3: a frozen offer cannot be edited.
+    if (existing.frozen === 1) {
+      res.status(409).json(FROZEN_BODY);
+      return;
+    }
     if (!EDITABLE_STATUSES.includes(existing.status)) {
       res.status(409).json({ error: 'NOT_DRAFT', status: existing.status });
       return;
@@ -803,7 +857,7 @@ export function registerOfferRoutes(
           .prepare(
             `UPDATE offers
            SET first_name = ?, last_name = ?, email = ?, phone = ?, joining_date = ?, manager_id = ?, requisition_id = ?, template_id = ?, updated_at = ?
-           WHERE id = ? AND status IN ('draft', 'changes_requested')`,
+           WHERE id = ? AND status IN ('draft', 'changes_requested') AND frozen = 0`,
           )
           .run(
             input.firstName,
@@ -839,6 +893,10 @@ export function registerOfferRoutes(
       return;
     }
     if (!saved) {
+      if (isFrozenNow(db, id)) {
+        res.status(409).json(FROZEN_BODY);
+        return;
+      }
       const current = findOffer(db, id);
       res.status(409).json({ error: 'NOT_DRAFT', status: current?.status ?? existing.status });
       return;
@@ -869,6 +927,85 @@ export function registerOfferRoutes(
     }
     const body = requestBody(req);
     const action: unknown = body.action;
+    // AB#1234 (story: Freeze and resume an offer with a reason), criteria 2, 5 and 6: freeze and resume are hr_admin only
+    // (approver and sys_admin get 403). They change the frozen flag, not the status, and never notify the candidate.
+    if (isFreezeAction(action)) {
+      if (role !== 'hr_admin') {
+        res.status(403).json({ error: 'FORBIDDEN' });
+        return;
+      }
+      const frozen = existing.frozen === 1;
+      // Criterion 2: freeze needs an eligible status and an offer that is not frozen yet.
+      if (action === 'freeze' && (frozen || !FREEZABLE_STATUSES.includes(existing.status))) {
+        res.status(409).json({ error: 'NOT_ALLOWED', status: existing.status });
+        return;
+      }
+      // Criterion 5: resume needs a frozen offer.
+      if (action === 'resume' && !frozen) {
+        res.status(409).json({ error: 'NOT_FROZEN' });
+        return;
+      }
+      let reason: string | null = null;
+      if (action === 'freeze') {
+        reason = readFreezeReason(body.reason);
+        if (reason === null) {
+          res.status(400).json({
+            error: 'VALIDATION',
+            errors: { reason: `Enter a reason of 1 to ${FREEZE_REASON_MAX_LENGTH} characters` },
+          });
+          return;
+        }
+      }
+      const freezeNowIso = new Date().toISOString();
+      const freezeUpdatedAt = nextTimestamp(existing.updated_at);
+      let frozenChanged: boolean;
+      try {
+        // AB#1234 (story: Freeze and resume an offer with a reason), criteria 2 and 5: the flag change and its audit entry
+        // are stored in one transaction. The guards mean a change made by another request in the meantime is not overwritten.
+        frozenChanged = runInTransaction(db, () => {
+          const result =
+            action === 'freeze'
+              ? db
+                  .prepare(
+                    'UPDATE offers SET frozen = 1, frozen_reason = ?, frozen_at = ?, updated_at = ? WHERE id = ? AND frozen = 0 AND status = ?',
+                  )
+                  .run(reason, freezeNowIso, freezeUpdatedAt, id, existing.status)
+              : db
+                  .prepare(
+                    'UPDATE offers SET frozen = 0, frozen_reason = NULL, frozen_at = NULL, updated_at = ? WHERE id = ? AND frozen = 1',
+                  )
+                  .run(freezeUpdatedAt, id);
+          if (Number(result.changes) !== 1) {
+            return false;
+          }
+          // Criterion 2 and 5: the audit entry names the reason when the offer is frozen; the status is not in it.
+          addAuditEntry(db, {
+            entityType: 'offer',
+            entityId: id,
+            action: 'updated',
+            actor: role,
+            offerVersion: null,
+            before: action === 'freeze' ? { frozen: 'no', frozenReason: null } : { frozen: 'yes', frozenReason: existing.frozen_reason },
+            after: action === 'freeze' ? { frozen: 'yes', frozenReason: reason } : { frozen: 'no', frozenReason: null },
+          });
+          return true;
+        });
+      } catch (err) {
+        console.error('Offer freeze change failed and was rolled back:', err);
+        res.status(500).json({ error: 'INTERNAL' });
+        return;
+      }
+      if (!frozenChanged) {
+        // AB#1234 (story: Freeze and resume an offer with a reason), criterion 3: a status change made by another request
+        // is re-checked here; an offer that is frozen now answers resume-or-freeze with 409 as usual.
+        const current = findOffer(db, id);
+        res.status(409).json({ error: 'NOT_ALLOWED', status: current?.status ?? existing.status });
+        return;
+      }
+      const frozenRow = findOffer(db, id) as OfferRow;
+      res.status(200).json(toOfferResponse(frozenRow));
+      return;
+    }
     if (!isOfferAction(action)) {
       res.status(400).json({ error: 'UNKNOWN_ACTION' });
       return;
@@ -877,6 +1014,12 @@ export function registerOfferRoutes(
     // gets 409 before the role check and nothing changes.
     if (existing.status === 'declined') {
       res.status(409).json({ error: 'NOT_ALLOWED', status: existing.status });
+      return;
+    }
+    // AB#1234 (story: Freeze and resume an offer with a reason), criterion 3: a frozen offer takes no other action, so the
+    // FROZEN check runs before the role check; any role gets 409 FROZEN and nothing changes.
+    if (existing.frozen === 1) {
+      res.status(409).json(FROZEN_BODY);
       return;
     }
     const rule = ACTION_RULES[action];
@@ -931,6 +1074,10 @@ export function registerOfferRoutes(
         return;
       }
       if (versionNumber === null) {
+        if (isFrozenNow(db, id)) {
+          res.status(409).json(FROZEN_BODY);
+          return;
+        }
         const current = findOffer(db, id);
         res.status(409).json({ error: 'NOT_ALLOWED', status: current?.status ?? fromStatus });
         return;
@@ -959,7 +1106,7 @@ export function registerOfferRoutes(
       changed = runInTransaction(db, () => {
         // The status guard means a change made by another request in the meantime is not overwritten.
         const result = db
-          .prepare('UPDATE offers SET status = ?, review_comment = ?, updated_at = ? WHERE id = ? AND status = ?')
+          .prepare('UPDATE offers SET status = ?, review_comment = ?, updated_at = ? WHERE id = ? AND status = ? AND frozen = 0')
           .run(rule.to, commentValue, updatedAt, id, fromStatus);
         if (Number(result.changes) !== 1) {
           return false;
@@ -991,6 +1138,11 @@ export function registerOfferRoutes(
       return;
     }
     if (!changed) {
+      // AB#1234 (story: Freeze and resume an offer with a reason), criterion 3: frozen after the initial read is FROZEN.
+      if (isFrozenNow(db, id)) {
+        res.status(409).json(FROZEN_BODY);
+        return;
+      }
       const current = findOffer(db, id);
       res.status(409).json({ error: 'NOT_ALLOWED', status: current?.status ?? fromStatus });
       return;
@@ -1007,6 +1159,11 @@ export function registerOfferRoutes(
     const existing = id === null ? undefined : findOffer(db, id);
     if (id === null || !existing) {
       res.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    // AB#1234 (story: Freeze and resume an offer with a reason), criterion 3: a frozen offer's compensation cannot be edited.
+    if (existing.frozen === 1) {
+      res.status(409).json(FROZEN_BODY);
       return;
     }
     if (!EDITABLE_STATUSES.includes(existing.status)) {
@@ -1027,7 +1184,7 @@ export function registerOfferRoutes(
         // means compensation is not written to an offer that is no longer editable.
         const result = db
           .prepare(
-            "UPDATE offers SET compensation_encrypted = ? WHERE id = ? AND status IN ('draft', 'changes_requested')",
+            "UPDATE offers SET compensation_encrypted = ? WHERE id = ? AND status IN ('draft', 'changes_requested') AND frozen = 0",
           )
           .run(encrypted, id);
         if (Number(result.changes) !== 1) {
@@ -1050,6 +1207,10 @@ export function registerOfferRoutes(
       return;
     }
     if (!saved) {
+      if (isFrozenNow(db, id)) {
+        res.status(409).json(FROZEN_BODY);
+        return;
+      }
       const current = findOffer(db, id);
       res.status(409).json({ error: 'NOT_DRAFT', status: current?.status ?? existing.status });
       return;
@@ -1133,6 +1294,11 @@ export function registerOfferRoutes(
       res.status(409).json({ error: 'NOT_ALLOWED', status: existing.status });
       return;
     }
+    // AB#1234 (story: Freeze and resume an offer with a reason), criterion 3: a frozen offer gets no new invitation.
+    if (existing.frozen === 1) {
+      res.status(409).json(FROZEN_BODY);
+      return;
+    }
     if (existing.current_version === null) {
       res.status(409).json({ error: 'NOT_RELEASED' });
       return;
@@ -1181,6 +1347,10 @@ export function registerOfferRoutes(
       return;
     }
     if (!sent) {
+      if (isFrozenNow(db, id)) {
+        res.status(409).json(FROZEN_BODY);
+        return;
+      }
       res.status(409).json({ error: 'NOT_RELEASED' });
       return;
     }
@@ -1214,6 +1384,11 @@ export function registerOfferRoutes(
             .get(responseId, id) as unknown as { version_number: number } | undefined);
     if (id === null || responseId === null || !existing || !response) {
       res.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    // AB#1234 (story: Freeze and resume an offer with a reason), criterion 3: a frozen offer takes no response decision.
+    if (existing.frozen === 1) {
+      res.status(409).json(FROZEN_BODY);
       return;
     }
 
@@ -1256,7 +1431,7 @@ export function registerOfferRoutes(
         const result = db
           .prepare(
             `UPDATE offers SET status = ?, updated_at = ?
-             WHERE id = ? AND status = ?
+             WHERE id = ? AND status = ? AND frozen = 0
                AND EXISTS (SELECT 1 FROM offer_responses WHERE id = ? AND offer_id = ?)
                AND NOT EXISTS (SELECT 1 FROM offer_responses WHERE offer_id = ? AND id > ?)`,
           )
@@ -1306,6 +1481,10 @@ export function registerOfferRoutes(
       return;
     }
     if (!saved) {
+      if (isFrozenNow(db, id)) {
+        res.status(409).json(FROZEN_BODY);
+        return;
+      }
       const current = findOffer(db, id);
       res.status(409).json({ error: 'NOT_ALLOWED', status: current?.status ?? existing.status });
       return;

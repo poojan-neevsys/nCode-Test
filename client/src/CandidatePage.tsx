@@ -21,6 +21,8 @@ const REVISING_MESSAGE = 'HR is revising your offer. You will get an email when 
 const CANNOT_RESPOND_MESSAGE = 'This offer cannot be responded to right now';
 // AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 4: shown while HR reviews a request.
 const WAITING_MESSAGE = 'Waiting for HR to review your request';
+// AB#1234 (story: Freeze and resume an offer with a reason), criterion 4: shown while HR has the offer paused.
+const PAUSED_MESSAGE = 'This offer is paused. HR will contact you.';
 const CONFIRM_ID = 'accept-offer-confirm';
 
 // AB#1234 (story: Candidate accepts the current offer version), criterion 4: messages for a refused acceptance.
@@ -453,6 +455,9 @@ function OfferDetails({ offer, onAccepted }: { offer: CandidateOffer; onAccepted
     statusMessage = `You accepted this offer on ${acceptedDate}`;
   } else if (declinedDate !== null) {
     statusMessage = `You declined this offer on ${declinedDate}`;
+  } else if (offer.frozen) {
+    // AB#1234 (story: Freeze and resume an offer with a reason), criterion 4.
+    statusMessage = PAUSED_MESSAGE;
   } else if (offer.status === 'corrections_requested' || offer.status === 'conditionally_accepted') {
     // AB#1234 (story: Candidate requests corrections or accepts with conditions), criterion 4.
     statusMessage = WAITING_MESSAGE;

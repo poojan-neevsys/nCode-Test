@@ -90,6 +90,11 @@ export interface Offer {
   // of the current version (null before release) and the delivery status of the latest invitation (null before release).
   currentVersion?: number | null;
   invitationStatus?: InvitationStatus | null;
+  // AB#1234 (story: Freeze and resume an offer with a reason), criterion 7: the frozen flag, and the reason and time
+  // (null unless frozen). Returned by GET /api/offers/:id and by every action response.
+  frozen?: boolean;
+  frozenReason?: string | null;
+  frozenAt?: string | null;
   // AB#1234 (story: Candidate accepts the current offer version), criterion 6: null until the candidate accepts.
   candidateResponse?: CandidateResponseSummary | null;
   // AB#1234 (story: Candidate declines the offer with a reason), criterion 6: null until the candidate declines.
@@ -170,6 +175,8 @@ export async function fetchAuditEntries(role: Role, offerId: number): Promise<Au
 // isCurrent is false while HR is revising the offer; the latest version is then shown read-only.
 export interface CandidateOffer {
   status: string;
+  // AB#1234 (story: Freeze and resume an offer with a reason), criterion 4: true while HR has the offer paused.
+  frozen: boolean;
   canRespond: boolean;
   isCurrent: boolean;
   version: {

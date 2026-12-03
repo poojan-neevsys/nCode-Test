@@ -21,6 +21,11 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, readonly Role[]>> = {
   'PUT /api/offers/:id': ['hr_admin'],
   // AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 2: only hr_admin sets compensation.
   'PUT /api/offers/:id/compensation': ['hr_admin'],
+  // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criteria 1 and 3 to 7: hr_admin and
+  // approver post actions; the handler checks the role of each action (submit: hr_admin; approve, request_changes: approver).
+  'POST /api/offers/:id/actions': ['hr_admin', 'approver'],
+  // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 8: the approver's queue.
+  'GET /api/approvals': ['approver'],
   'GET /api/managers': ['hr_admin', 'approver'],
   // AB#1234 (story: Link an offer to an open job requisition), criterion 2: hr_admin and approver search open requisitions.
   'GET /api/requisitions': ['hr_admin', 'approver'],
@@ -46,6 +51,8 @@ export const PAGE_PERMISSIONS: ReadonlyArray<{ path: string; roles: readonly Rol
   { path: '/offers', roles: ['hr_admin', 'approver'] },
   { path: '/offers/new', roles: ['hr_admin'] },
   { path: '/offers/:id', roles: ['hr_admin', 'approver'] },
+  // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 8: approver's queue.
+  { path: '/approvals', roles: ['approver'] },
   // AB#1234 audit log story, criterion 7: sys_admin looks up the audit log by offer id.
   { path: '/audit', roles: ['sys_admin'] },
   // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 8: sys_admin maintains templates.

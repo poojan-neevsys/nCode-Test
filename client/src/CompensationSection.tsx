@@ -39,7 +39,8 @@ export function CompensationSection({ role, offerId, offerStatus, compensation, 
   const currencyRef = useRef<HTMLSelectElement>(null);
   const editButtonRef = useRef<HTMLButtonElement>(null);
   const returnFocusRef = useRef(false);
-  const canEdit = role === 'hr_admin' && offerStatus === 'draft';
+  // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 5: draft and changes_requested.
+  const canEdit = role === 'hr_admin' && (offerStatus === 'draft' || offerStatus === 'changes_requested');
 
   // Focus moves into the editor when it opens, and back to the Edit button when it closes.
   useEffect(() => {

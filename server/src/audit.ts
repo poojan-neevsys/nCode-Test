@@ -5,7 +5,9 @@ import type { DatabaseSync } from 'node:sqlite';
 
 // AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 8: compensation_updated
 // entries never hold the amount or currency.
-export type AuditAction = 'created' | 'updated' | 'compensation_updated';
+// AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 5: status_changed holds
+// the status before and after, and the comment when the action sent one.
+export type AuditAction = 'created' | 'updated' | 'compensation_updated' | 'status_changed';
 export type AuditValue = string | number | null;
 export type AuditState = Record<string, AuditValue>;
 

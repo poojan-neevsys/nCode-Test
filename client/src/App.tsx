@@ -5,11 +5,14 @@ import { OffersListPage } from './OffersListPage';
 import { AuditPage } from './AuditPage';
 import { TemplatesPage } from './TemplatesPage';
 import { NotificationsPage } from './NotificationsPage';
+import { ApprovalsPage } from './ApprovalsPage';
 
 const PAGE_LABELS: Record<string, string> = {
   '/': 'Home',
   '/offers': 'Offers',
   '/offers/new': 'New offer',
+  // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 8.
+  '/approvals': 'Approvals',
   '/audit': 'Audit log',
   '/templates': 'Templates',
   '/notifications': 'Notifications',
@@ -106,6 +109,10 @@ export default function App() {
     // AB#1234 (story: Maintain offer letter templates and preview the letter), criterion 8: shown only when /api/me lists it.
     if (path === '/templates') {
       return <TemplatesPage role={role} />;
+    }
+    // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 8: shown only when /api/me lists it.
+    if (path === '/approvals') {
+      return <ApprovalsPage role={role} />;
     }
     // Notifications story, criterion 8: shown only when /api/me lists it.
     if (path === '/notifications') {

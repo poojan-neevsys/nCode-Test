@@ -1,17 +1,33 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { ROLES, fetchMe, getStoredRole, isRole, storeRole, type Me, type Role } from './api';
+import { OfferForm } from './OfferForm';
+import { OffersListPage } from './OffersListPage';
 
 const PAGE_LABELS: Record<string, string> = {
   '/': 'Home',
+  '/offers': 'Offers',
+  '/offers/new': 'New offer',
 };
 
 type LoadState = 'loading' | 'ready' | 'error';
+
+// AB#1234, criterion 4 and AB#1234 (offers): a page from /api/me matches the real path. A ":id" segment
+// matches a numeric id only, so "/offers/new" is never treated as an offer id.
+export function isPageAllowed(pages: string[], pathname: string): boolean {
+  return pages.some((page) => {
+    if (!page.includes(':')) {
+      return page === pathname;
+    }
+    const pattern = new RegExp(`^${page.replace(/:[A-Za-z]+/g, '\\d+')}$`);
+    return pattern.test(pathname);
+  });
+}
 
 export default function App() {
   const [role, setRole] = useState<Role>(getStoredRole);
   const [me, setMe] = useState<Me | null>(null);
   const [loadState, setLoadState] = useState<LoadState>('loading');
-  const path = window.location.pathname;
+  const [path, setPath] = useState(window.location.pathname);
   // AB#1234, criterion 6: candidate invitation pages use their own sign-in (story 12) and are not
   // covered by the staff page check.
   const isCandidatePath = path === '/invite' || path.startsWith('/invite/');
@@ -38,6 +54,23 @@ export default function App() {
     };
   }, [role]);
 
+  // AB#1234, criterion 6: back and forward buttons update the page.
+  useEffect(() => {
+    function handlePopState() {
+      setPath(window.location.pathname);
+    }
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, []);
+
+  // AB#1234, criterion 6: client-side navigation; state carries the warnings from a create to the offer page.
+  function navigate(to: string, state: unknown = null) {
+    window.history.pushState(state, '', to);
+    setPath(to);
+  }
+
   // AB#1234, criterion 5: the choice is kept in localStorage and sent on every API call.
   function handleRoleChange(event: ChangeEvent<HTMLSelectElement>) {
     const next = event.target.value;
@@ -46,6 +79,29 @@ export default function App() {
     }
     storeRole(next);
     setRole(next);
+  }
+
+  function renderPage(current: Me) {
+    if (path === '/') {
+      return (
+        <section>
+          <h1>NeevSys HR Onboarding Portal</h1>
+          <p>The project foundation is in place.</p>
+        </section>
+      );
+    }
+    if (path === '/offers') {
+      return <OffersListPage role={role} canCreate={current.pages.includes('/offers/new')} />;
+    }
+    if (path === '/offers/new') {
+      return <OfferForm key="new-offer" role={role} offerId={null} navigate={navigate} />;
+    }
+    const match = /^\/offers\/(\d+)$/.exec(path);
+    if (match) {
+      const offerId = Number(match[1]);
+      return <OfferForm key={`offer-${offerId}`} role={role} offerId={offerId} navigate={navigate} />;
+    }
+    return null;
   }
 
   return (
@@ -69,11 +125,13 @@ export default function App() {
         {loadState === 'ready' && me && (
           <nav aria-label="Main">
             <ul>
-              {me.pages.map((page) => (
-                <li key={page}>
-                  <a href={page}>{PAGE_LABELS[page] ?? page}</a>
-                </li>
-              ))}
+              {me.pages
+                .filter((page) => !page.includes(':'))
+                .map((page) => (
+                  <li key={page}>
+                    <a href={page}>{PAGE_LABELS[page] ?? page}</a>
+                  </li>
+                ))}
             </ul>
           </nav>
         )}
@@ -83,7 +141,7 @@ export default function App() {
         {loadState === 'error' && (
           <p role="alert">Your access could not be loaded. Refresh the page to try again.</p>
         )}
-        {loadState === 'ready' && me && !isCandidatePath && !me.pages.includes(path) && (
+        {loadState === 'ready' && me && !isCandidatePath && !isPageAllowed(me.pages, path) && (
           <section>
             <h1>You do not have access to this page</h1>
             <p>
@@ -91,12 +149,7 @@ export default function App() {
             </p>
           </section>
         )}
-        {loadState === 'ready' && me && me.pages.includes(path) && path === '/' && (
-          <section>
-            <h1>NeevSys HR Onboarding Portal</h1>
-            <p>The project foundation is in place.</p>
-          </section>
-        )}
+        {loadState === 'ready' && me && isPageAllowed(me.pages, path) && renderPage(me)}
       </main>
     </>
   );

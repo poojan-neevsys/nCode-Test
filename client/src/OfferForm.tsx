@@ -22,6 +22,7 @@ import { AuditLog } from './AuditLog';
 import { CompensationSection } from './CompensationSection';
 import { LetterPreview } from './LetterPreview';
 import { OfferApprovalSection } from './OfferApprovalSection';
+import { OfferTracker } from './OfferTracker';
 import { StatusBadge } from './StatusBadge';
 import { VersionsSection } from './VersionsSection';
 
@@ -701,6 +702,12 @@ export function OfferForm({ role, offerId, navigate }: OfferFormProps) {
         </section>
       )}
       {!canEdit && <p>{readOnlyMessage}</p>}
+
+      {/* AB#1234 (story: Show a lifecycle tracker on each offer), criteria 4 to 6: the stage tracker and the status history.
+          It reloads with the audit section after each save or action (auditVersion). */}
+      {offerId !== null && offerStatus && (role === 'hr_admin' || role === 'approver') && (
+        <OfferTracker key={`tracker-${auditVersion}`} role={role} offerId={offerId} />
+      )}
 
       {/* AB#1234 (story: Submit an offer for approval, then approve it or request changes), criteria 1 to 4 and 7: the
           actions allowed for this role and status. Submit needs the saved draft, so it sits beside the form. */}

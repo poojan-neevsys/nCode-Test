@@ -1,7 +1,7 @@
 import type express from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { registerStaffRoute } from './auth';
-import { addAuditEntry, type AuditState } from './audit';
+import { addAuditEntry, listAuditEntries, type AuditState } from './audit';
 import { runInTransaction } from './db';
 import {
   decryptCompensation,
@@ -29,6 +29,7 @@ import {
 } from './releases';
 import { formatAmount, formatJoiningDate, renderTemplate, type PlaceholderValues } from './templates';
 import { renderOfferVersionPdf } from './version-pdf';
+import { buildTimelineStages } from './timeline';
 
 // AB#1234 (story: HR Admin creates and saves a draft offer).
 
@@ -794,6 +795,30 @@ export function registerOfferRoutes(
       // AB#1234 (story: HR Admin decides on a candidate request and revises or keeps the offer), criterion 7: every request
       // of the offer, newest first, with HR's decision on each (null until decided).
       candidateRequests: listCandidateRequests(db, row.id),
+    });
+  });
+
+  // AB#1234 (story: Show a lifecycle tracker on each offer), criteria 1 and 6: the stages with their state, the frozen and
+  // reverted markers (reason and time, or null) and the status change events, newest first. No compensation is included.
+  registerStaffRoute(app, 'GET', '/api/offers/:id/timeline', (req, res) => {
+    const id = parseOfferId(req.params.id);
+    const row = id === null ? undefined : findOffer(db, id);
+    if (id === null || !row) {
+      res.status(404).json({ error: 'NOT_FOUND' });
+      return;
+    }
+    // Criterion 1: only status change entries of the audit log are listed; only action, actor and time are returned.
+    const events = listAuditEntries(db, 'offer', id)
+      .filter((entry) => entry.action === 'status_changed')
+      .map((entry) => ({ action: entry.action, actor: entry.actor, time: entry.occurredAt }));
+    res.status(200).json({
+      status: row.status,
+      // Criteria 1 and 2: stages with done, current or upcoming.
+      stages: buildTimelineStages(row.status),
+      // Criterion 1: the frozen and reverted markers, null when not set.
+      frozen: row.frozen === 1 ? { reason: row.frozen_reason, time: row.frozen_at } : null,
+      reverted: row.reverted_at === null ? null : { reason: row.reverted_reason, time: row.reverted_at },
+      events,
     });
   });
 

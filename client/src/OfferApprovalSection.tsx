@@ -1,9 +1,10 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { readJson, sendJson, type Offer, type OfferErrorBody, type Role } from './api';
+import { readJson, sendJson, type InvitationStatus, type Offer, type OfferErrorBody, type Role } from './api';
 
 // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criteria 1 to 4 and 7 to 9:
 // the approval section on /offers/:id. Only the actions allowed for the current role and status are shown.
-type OfferAction = 'submit' | 'approve' | 'request_changes';
+// AB#1234 (story: Release an approved offer and send the candidate a secure invitation): the release action and its status.
+type OfferAction = 'submit' | 'approve' | 'request_changes' | 'release';
 
 type ActionBody = Partial<Offer> & OfferErrorBody & { missing?: string[] };
 
@@ -31,15 +32,30 @@ const SUCCESS_MESSAGES: Record<OfferAction, string> = {
   submit: 'Offer submitted for approval.',
   approve: 'Offer approved.',
   request_changes: 'Changes requested. The HR admin has been notified.',
+  release: 'Offer released.',
 };
 
-function describeFailure(status: number, data: ActionBody | null): string {
+const INVITATION_LABELS: Record<InvitationStatus, string> = {
+  queued: 'queued',
+  sent: 'sent',
+  failed: 'failed',
+};
+
+// The word the user retries with after a fixable problem, per action.
+const RETRY_VERBS: Record<OfferAction, string> = {
+  submit: 'submit',
+  approve: 'approve',
+  request_changes: 'request changes',
+  release: 'release',
+};
+
+function describeFailure(action: OfferAction, status: number, data: ActionBody | null): string {
   if (status === 400 && data?.error === 'INCOMPLETE') {
     const items = (data.missing ?? []).map((key) => MISSING_LABELS[key] ?? key);
-    return `The offer is missing: ${items.join(', ')}. Save the draft with these filled in, then submit again.`;
+    return `The offer is missing: ${items.join(', ')}. Save the draft with these filled in, then ${RETRY_VERBS[action]} again.`;
   }
   if (status === 409 && data?.error === 'JOINING_DATE_PASSED') {
-    return 'The joining date is in the past. Change it to today or later, save the draft, then submit again.';
+    return `The joining date is in the past. Change it to today or later, save the draft, then ${RETRY_VERBS[action]} again.`;
   }
   if (status === 409) {
     return `This offer is ${data?.status ?? 'no longer in a state that allows this action'}, so this action cannot be done.`;
@@ -64,6 +80,9 @@ export interface OfferApprovalSectionProps {
   // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 2: true while the form
   // has edits that are not saved. Submit is then disabled so the stored offer is never submitted in place of the edits.
   hasUnsavedEdits: boolean;
+  // AB#1234 (story: Release an approved offer and send the candidate a secure invitation): null before release.
+  currentVersion: number | null;
+  invitationStatus: InvitationStatus | null;
   onChanged: (offer: Offer) => void;
 }
 
@@ -75,6 +94,8 @@ export function OfferApprovalSection({
   offerStatus,
   reviewComment,
   hasUnsavedEdits,
+  currentVersion,
+  invitationStatus,
   onChanged,
 }: OfferApprovalSectionProps) {
   const [busy, setBusy] = useState(false);
@@ -85,9 +106,15 @@ export function OfferApprovalSection({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const commentRef = useRef<HTMLTextAreaElement>(null);
   const requestButtonRef = useRef<HTMLButtonElement>(null);
+  const releaseDialogRef = useRef<HTMLDialogElement>(null);
+  const releaseButtonRef = useRef<HTMLButtonElement>(null);
+  const releaseConfirmRef = useRef<HTMLButtonElement>(null);
 
   const canSubmit = role === 'hr_admin' && (offerStatus === 'draft' || offerStatus === 'changes_requested');
   const canApprove = role === 'approver' && offerStatus === 'pending_approval';
+  // AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 2: hr_admin releases
+  // an approved offer after confirming that the candidate will be emailed.
+  const canRelease = role === 'hr_admin' && offerStatus === 'approved';
 
   async function send(action: OfferAction, text: string | null): Promise<ActionOutcome> {
     const body = text === null ? { action } : { action, comment: text };
@@ -113,11 +140,11 @@ export function OfferApprovalSection({
     const outcome = await send(action, null);
     setBusy(false);
     if (outcome.ok) {
-      setMessage(SUCCESS_MESSAGES[action]);
+      setMessage(successMessage(action, outcome.offer));
       onChanged(outcome.offer);
       return;
     }
-    setFormError(describeFailure(outcome.status, outcome.data));
+    setFormError(describeFailure(action, outcome.status, outcome.data));
   }
 
   // Criterion 4: the dialog opens with an empty, labelled comment field and takes focus. The browser keeps focus inside
@@ -135,6 +162,39 @@ export function OfferApprovalSection({
 
   function handleDialogClose() {
     requestButtonRef.current?.focus();
+  }
+
+  // AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 2: the confirmation
+  // dialog opens and takes focus on its confirm button. Escape or Cancel closes it without releasing.
+  function openReleaseDialog() {
+    releaseDialogRef.current?.showModal();
+    releaseConfirmRef.current?.focus();
+  }
+
+  function closeReleaseDialog() {
+    releaseDialogRef.current?.close();
+  }
+
+  function handleReleaseDialogClose() {
+    releaseButtonRef.current?.focus();
+  }
+
+  async function confirmRelease() {
+    if (busy) {
+      return;
+    }
+    setBusy(true);
+    setMessage('');
+    setFormError('');
+    const outcome = await send('release', null);
+    setBusy(false);
+    closeReleaseDialog();
+    if (outcome.ok) {
+      setMessage(successMessage('release', outcome.offer));
+      onChanged(outcome.offer);
+      return;
+    }
+    setFormError(describeFailure('release', outcome.status, outcome.data));
   }
 
   async function handleRequestChanges(event: FormEvent<HTMLFormElement>) {
@@ -171,7 +231,7 @@ export function OfferApprovalSection({
     }
     closeDialog();
     setMessage('');
-    setFormError(describeFailure(outcome.status, outcome.data));
+    setFormError(describeFailure('request_changes', outcome.status, outcome.data));
   }
 
   return (
@@ -182,6 +242,12 @@ export function OfferApprovalSection({
           <p>Latest comment:</p>
           <blockquote>{reviewComment}</blockquote>
         </div>
+      )}
+      {currentVersion !== null && (
+        <p>
+          Released as version {currentVersion}. Invitation email:{' '}
+          {invitationStatus ? INVITATION_LABELS[invitationStatus] : 'not sent'}.
+        </p>
       )}
       <p role="status">{message}</p>
       {formError && <p role="alert">{formError}</p>}
@@ -240,6 +306,43 @@ export function OfferApprovalSection({
           </dialog>
         </>
       )}
+      {canRelease && (
+        <>
+          <p>
+            <button
+              type="button"
+              ref={releaseButtonRef}
+              disabled={busy || hasUnsavedEdits}
+              aria-describedby={hasUnsavedEdits ? UNSAVED_MESSAGE_ID : undefined}
+              onClick={openReleaseDialog}
+            >
+              Release offer
+            </button>
+            {hasUnsavedEdits && <span id={UNSAVED_MESSAGE_ID}> Save the draft before releasing the offer.</span>}
+          </p>
+          <dialog ref={releaseDialogRef} aria-labelledby="release-offer-heading" onClose={handleReleaseDialogClose}>
+            <h3 id="release-offer-heading">Release offer</h3>
+            <p>The candidate will be emailed a secure invitation to view this offer. Release it now?</p>
+            <p>
+              <button type="button" ref={releaseConfirmRef} disabled={busy} onClick={() => void confirmRelease()}>
+                Release and email candidate
+              </button>{' '}
+              <button type="button" onClick={closeReleaseDialog} disabled={busy}>
+                Cancel
+              </button>
+            </p>
+          </dialog>
+        </>
+      )}
     </section>
   );
+}
+
+// AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 2: the release
+// message names the version the offer was released as.
+function successMessage(action: OfferAction, offer: Offer): string {
+  if (action === 'release' && typeof offer.currentVersion === 'number') {
+    return `Offer released as version ${offer.currentVersion}. The candidate will be emailed an invitation.`;
+  }
+  return SUCCESS_MESSAGES[action];
 }

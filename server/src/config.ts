@@ -6,10 +6,43 @@ export interface AppConfig {
   databasePath: string;
   compensationKey: Buffer;
   notifyTransport: string;
+  publicBaseUrl: string;
+  invitationTtlHours: number;
 }
 
 const DEFAULT_PORT = 3000;
 const DEFAULT_DATABASE_PATH = 'data/portal.db';
+// AB#1234 (story: Release an approved offer and send the candidate a secure invitation): the invitation link is
+// <PUBLIC_BASE_URL>/invite/<token>, and the invitation is valid for INVITATION_TTL_HOURS hours (default 168).
+const DEFAULT_PUBLIC_BASE_URL = 'http://localhost:3000';
+const DEFAULT_INVITATION_TTL_HOURS = 168;
+
+function loadPublicBaseUrl(env: NodeJS.ProcessEnv): string {
+  const raw = env.PUBLIC_BASE_URL?.trim();
+  const value = raw ? raw : DEFAULT_PUBLIC_BASE_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error('PUBLIC_BASE_URL must be an absolute http or https URL');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('PUBLIC_BASE_URL must be an absolute http or https URL');
+  }
+  return value.replace(/\/+$/, '');
+}
+
+function loadInvitationTtlHours(env: NodeJS.ProcessEnv): number {
+  const raw = env.INVITATION_TTL_HOURS?.trim();
+  if (!raw) {
+    return DEFAULT_INVITATION_TTL_HOURS;
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new Error('INVITATION_TTL_HOURS must be a positive whole number of hours');
+  }
+  return parsed;
+}
 
 // AB#1234 (story: Record annual compensation that only permitted roles can see), criterion 7: COMPENSATION_KEY is
 // a base64 value that decodes to 32 bytes. In production a missing or invalid key stops startup; otherwise the
@@ -69,5 +102,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const databasePath = path.resolve(env.DATABASE_PATH?.trim() || DEFAULT_DATABASE_PATH);
   const compensationKey = loadCompensationKey(env);
   const notifyTransport = loadNotifyTransport(env);
-  return { port, databasePath, compensationKey, notifyTransport };
+  const publicBaseUrl = loadPublicBaseUrl(env);
+  const invitationTtlHours = loadInvitationTtlHours(env);
+  return { port, databasePath, compensationKey, notifyTransport, publicBaseUrl, invitationTtlHours };
 }

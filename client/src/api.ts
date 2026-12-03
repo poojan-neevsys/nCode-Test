@@ -86,9 +86,15 @@ export interface Offer {
   // AB#1234 (story: Submit an offer for approval, then approve it or request changes), criterion 4: the comment of the latest status change.
   reviewComment?: string | null;
   compensation?: Compensation | null;
+  // AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 8: the version number
+  // of the current version (null before release) and the delivery status of the latest invitation (null before release).
+  currentVersion?: number | null;
+  invitationStatus?: InvitationStatus | null;
   createdAt: string;
   updatedAt: string;
 }
+
+export type InvitationStatus = 'queued' | 'sent' | 'failed';
 
 // AB#1234 (story: Maintain offer letter templates and preview the letter), criteria 1 to 4: returned by GET /api/templates.
 // hr_admin and approver receive active templates only.

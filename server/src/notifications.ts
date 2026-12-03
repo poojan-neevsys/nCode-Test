@@ -207,6 +207,41 @@ export function queueNotification(db: DatabaseSync, input: NotificationInput): n
   return Number(result.lastInsertRowid);
 }
 
+// AB#1234 (story: Release an approved offer and send the candidate a secure invitation), criterion 2: queues the candidate's
+// invitation email on the caller's connection. Its body is written by the caller, because it carries the invitation link
+// that the allowlisted fields cannot hold. The caller must keep compensation out of the body. Throws on invalid input.
+export function queueInvitationNotification(
+  db: DatabaseSync,
+  input: { recipientValue: string; event: string; subject: string; body: string },
+): number {
+  const recipientValue = input.recipientValue.trim();
+  if (!EMAIL_PATTERN.test(recipientValue)) {
+    throw new Error('Notification recipient must be a valid candidate email address');
+  }
+  const event = input.event.trim();
+  const subject = input.subject.trim();
+  const body = input.body.trim();
+  if (event.length === 0) {
+    throw new Error('Notification event is required');
+  }
+  if (subject.length === 0 || subject.length > SUBJECT_MAX_LENGTH || /[\r\n]/.test(subject)) {
+    throw new Error(`Notification subject must be a single line of at most ${SUBJECT_MAX_LENGTH} characters`);
+  }
+  if (body.length === 0) {
+    throw new Error('Notification body is required');
+  }
+  assertNoCompensation(subject, 'subject');
+  const now = new Date().toISOString();
+  const result = db
+    .prepare(
+      `INSERT INTO notifications (recipient_type, recipient_value, event, subject, body, status, attempts,
+         next_attempt_at, created_at, updated_at)
+       VALUES ('candidate_email', ?, ?, ?, ?, 'queued', 0, ?, ?, ?)`,
+    )
+    .run(recipientValue, event, subject, body, now, now, now);
+  return Number(result.lastInsertRowid);
+}
+
 // Criterion 6: the dev transport stores the message in the development mailbox.
 // Criteria 5 and 6 (idempotent delivery): the mailbox allows one row per notification (unique index in migration 0008).
 // If a run stops after this write and before markSent, the notification stays queued and is sent again after its claim
@@ -435,7 +470,11 @@ export function listNotifications(db: DatabaseSync, status: NotificationStatus |
   }));
 }
 
-// Criterion 6: every message the dev transport delivered, newest first, in full.
+// AB#1234 (story: Release an approved offer and send the candidate a secure invitation): invitation tokens never appear in
+// API responses, so the link in an invitation body is shown with the token removed.
+const INVITATION_LINK_PATTERN = /\/invite\/[^\s]+/g;
+
+// Criterion 6: every message the dev transport delivered, newest first, in full (invitation tokens removed).
 export function listDevMailbox(db: DatabaseSync): DevMailboxMessage[] {
   const rows = db
     .prepare(
@@ -450,7 +489,7 @@ export function listDevMailbox(db: DatabaseSync): DevMailboxMessage[] {
     recipientType: row.recipient_type,
     recipientValue: row.recipient_value,
     subject: row.subject,
-    body: row.body,
+    body: row.body.replace(INVITATION_LINK_PATTERN, '/invite/[redacted]'),
     deliveredAt: row.delivered_at,
   }));
 }

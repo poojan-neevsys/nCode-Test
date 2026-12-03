@@ -3,12 +3,25 @@ import path from 'node:path';
 import express from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { checkDatabase } from './db';
+import { requireStaffRole } from './auth';
+import { pagesForRole, type Role } from './permissions';
 
 export const CLIENT_DIST_DIR = path.resolve(__dirname, '..', '..', 'client', 'dist');
 
 export interface AppOptions {
   db: DatabaseSync;
   clientDir?: string;
+}
+
+// AB#1234, criteria 1 to 3: every staff route is registered through this helper, so the role check and
+// the permission map key ("METHOD /api/path") are always applied. Unregistered /api paths are not matched
+// here and still fall through to the JSON 404 below.
+function registerStaffRoute(
+  app: express.Express,
+  routePath: string,
+  handler: express.RequestHandler,
+): void {
+  app.get(routePath, requireStaffRole(`GET ${routePath}`), handler);
 }
 
 export function createApp({ db, clientDir = CLIENT_DIST_DIR }: AppOptions): express.Express {
@@ -22,6 +35,12 @@ export function createApp({ db, clientDir = CLIENT_DIST_DIR }: AppOptions): expr
     } catch {
       res.status(503).json({ status: 'error', database: 'error' });
     }
+  });
+
+  // AB#1234, criterion 4: the current role and the pages it may open, built from the permission map.
+  registerStaffRoute(app, '/api/me', (_req, res) => {
+    const role = res.locals.role as Role;
+    res.status(200).json({ role, pages: pagesForRole(role) });
   });
 
   // Unknown /api/ paths return a JSON 404 and never fall through to the client.
